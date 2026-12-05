@@ -1,0 +1,11 @@
+# 构建产物与本地验证文件
+build/
+.gradle/
+.kotlin/
+
+# 自检截图、测试音频
+*.png
+test-zh.wav
+
+# 本地环境
+local.properties
