@@ -35,6 +35,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -294,7 +295,14 @@ class LLMClient
             }
         }
 
-        suspend fun chat(messages: List<Pair<String, String>>): String {
+        /**
+         * 非流式对话。[maxTokens] 默认 2048 够答题与翻译；课程总结输出的是 JSON（大纲/要点/公式/作业），
+         * 长课很容易超过 2048 token 被截断成非法 JSON，总结层应显式放大。
+         */
+        suspend fun chat(
+            messages: List<Pair<String, String>>,
+            maxTokens: Int = DEFAULT_MAX_TOKENS,
+        ): String {
             val provider = resolveProvider()
             val apiKey = resolveApiKey(provider)
             val baseUrl =
@@ -309,7 +317,7 @@ class LLMClient
                     .ifEmpty { provider.defaultModel }
             val fullUrl = baseUrl.trimEnd('/') + provider.chatPath
 
-            Log.d("LLMClient", "chat: provider=$provider, url=$fullUrl, msgs=${messages.size}")
+            Log.d("LLMClient", "chat: provider=$provider, url=$fullUrl, msgs=${messages.size}, maxTokens=$maxTokens")
 
             return withContext(Dispatchers.IO) {
                 when (provider) {
@@ -320,9 +328,9 @@ class LLMClient
                     LLMProvider.AGNES, LLMProvider.SILICONFLOW,
                     LLMProvider.CUSTOM,
                     ->
-                        openAiChat(fullUrl, apiKey, effectiveModel, messages)
+                        openAiChat(fullUrl, apiKey, effectiveModel, messages, maxTokens)
                     LLMProvider.CLAUDE ->
-                        claudeChat(fullUrl, apiKey, effectiveModel, messages)
+                        claudeChat(fullUrl, apiKey, effectiveModel, messages, maxTokens)
                 }
             }
         }
@@ -554,20 +562,11 @@ class LLMClient
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
                         line?.let { l ->
-                            if (l.startsWith("data: ")) {
-                                val jsonStr = l.substring(6)
-                                if (jsonStr == "[DONE]") return@flow
-                                try {
-                                    val json = JSONObject(jsonStr)
-                                    val delta =
-                                        json
-                                            .getJSONArray("content")
-                                            .getJSONObject(0)
-                                    if (delta.has("text")) {
-                                        emit(delta.getString("text"))
-                                    }
-                                } catch (_: Exception) {
-                                }
+                            when (val parsed = parseClaudeSseLine(l)) {
+                                ClaudeSseLine.Ignore -> Unit
+                                ClaudeSseLine.Done -> return@flow
+                                is ClaudeSseLine.Text -> emit(parsed.text)
+                                is ClaudeSseLine.Failure -> error("Claude stream error: ${parsed.message}")
                             }
                         }
                     }
@@ -582,6 +581,7 @@ class LLMClient
             apiKey: String,
             model: String,
             messages: List<Pair<String, String>>,
+            maxTokens: Int = DEFAULT_MAX_TOKENS,
         ): String {
             val msgs =
                 JSONArray().apply {
@@ -599,7 +599,7 @@ class LLMClient
                     .apply {
                         put("model", model)
                         put("messages", msgs)
-                        put("max_tokens", 2048)
+                        put("max_tokens", maxTokens)
                         put("temperature", 0.7)
                     }.toString()
                     .toRequestBody(jsonMediaType)
@@ -635,6 +635,7 @@ class LLMClient
             apiKey: String,
             model: String,
             messages: List<Pair<String, String>>,
+            maxTokens: Int = DEFAULT_MAX_TOKENS,
         ): String {
             val msgs =
                 JSONArray().apply {
@@ -651,7 +652,7 @@ class LLMClient
                 JSONObject()
                     .apply {
                         put("model", model)
-                        put("max_tokens", 2048)
+                        put("max_tokens", maxTokens)
                         put("messages", msgs)
                     }.toString()
                     .toRequestBody(jsonMediaType)
@@ -861,6 +862,9 @@ class LLMClient
         }
 
         companion object {
+            /** 非流式对话默认输出上限；总结等长输出场景由调用方显式放大。 */
+            const val DEFAULT_MAX_TOKENS = 2048
+
             /** 去掉 API Key 中的换行/空白（用户从网页复制时常带上）。预编译避免每次调用重新编译。 */
             private val WHITESPACE_REGEX = Regex("[\\r\\n\\s]+")
 
@@ -890,3 +894,63 @@ class LLMClient
                 )
         }
     }
+
+/** Claude Messages API 流式响应中单行的解析结果。 */
+internal sealed class ClaudeSseLine {
+    /** 空行、注释心跳、event: 行或无法解析的 data 行，直接跳过。 */
+    object Ignore : ClaudeSseLine()
+
+    /** 显式的结束标记（Anthropic 原生不发 [DONE]，部分代理会补发）。 */
+    object Done : ClaudeSseLine()
+
+    /** 一个文本增量。 */
+    data class Text(val text: String) : ClaudeSseLine()
+
+    /** 服务端在流里返回了 error 事件。 */
+    data class Failure(val message: String) : ClaudeSseLine()
+}
+
+/**
+ * 解析 Claude Messages API 的 SSE 单行（纯函数，便于单元测试）。
+ *
+ * 事件格式：
+ * ```
+ * event: content_block_delta
+ * data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你"}}
+ *
+ * event: error
+ * data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
+ * ```
+ *
+ * 历史 bug：旧实现按**非流式**响应格式取 `content[0].text`，流式事件里根本没有 `content`
+ * 数组，于是每一行都被 catch 吞掉，Claude 的实时翻译 / AI 助手流式回复永远为空。
+ */
+internal fun parseClaudeSseLine(line: String): ClaudeSseLine {
+    if (line.isBlank() || line.startsWith(":") || line.startsWith("event:")) return ClaudeSseLine.Ignore
+    // 兼容 "data: " 与 "data:" 两种写法
+    val jsonStr =
+        when {
+            line.startsWith("data: ") -> line.substring(6)
+            line.startsWith("data:") -> line.substring(5)
+            else -> return ClaudeSseLine.Ignore
+        }
+    val trimmed = jsonStr.trim()
+    if (trimmed == "[DONE]") return ClaudeSseLine.Done
+    val json =
+        try {
+            JSONObject(trimmed)
+        } catch (_: JSONException) {
+            return ClaudeSseLine.Ignore
+        }
+    return when (json.optString("type")) {
+        "content_block_delta" -> {
+            val text = json.optJSONObject("delta")?.optString("text", "").orEmpty()
+            if (text.isEmpty()) ClaudeSseLine.Ignore else ClaudeSseLine.Text(text)
+        }
+        "error" -> {
+            val msg = json.optJSONObject("error")?.optString("message", "").orEmpty().ifBlank { trimmed }
+            ClaudeSseLine.Failure(msg)
+        }
+        else -> ClaudeSseLine.Ignore
+    }
+}

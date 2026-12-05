@@ -25,6 +25,9 @@ class LlmSummaryEngine
                             "system" to systemPrompt,
                             "user" to userContent,
                         ),
+                        // 总结输出是结构化 JSON，默认 2048 token 对长课偏小，截断后会退化成
+                        // “按行拆大纲”的降级结果；放大到 4096 绝大多数模型都支持。
+                        maxTokens = 4096,
                     ),
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {

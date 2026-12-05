@@ -67,10 +67,14 @@ class AssistantViewModel
             }
 
             val history =
-                _messages.value.map { msg ->
-                    val role = if (msg.isFromUser) "user" else "assistant"
-                    role to msg.text
-                }
+                _messages.value
+                    // “请求失败：…” 是给用户看的提示，不是模型说过的话；以前会被当成 assistant
+                    // 轮次原样发给模型，污染多轮上下文。
+                    .filterNot { it.isError || it.text.isBlank() }
+                    .map { msg ->
+                        val role = if (msg.isFromUser) "user" else "assistant"
+                        role to msg.text
+                    }
 
             _isLoading.value = true
             viewModelScope.launch(Dispatchers.IO) {

@@ -96,7 +96,12 @@ fun OnboardingScreen(onFinished: () -> Unit) {
     ) {
         HorizontalPager(
             state = pagerState,
-            modifier = Modifier.fillMaxSize(),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    // 前三页底部有悬浮按钮 + 跳过，视口让出这块高度，
+                    // 页面内容只会在遮罩下方被裁切，不会穿到按钮上。
+                    .padding(bottom = if (pagerState.currentPage < 3) 168.dp else 0.dp),
         ) { page ->
             when (page) {
                 0 -> WelcomePage()
@@ -108,6 +113,20 @@ fun OnboardingScreen(onFinished: () -> Unit) {
 
         // 前三页共用底部指示器 + 按钮；第 4 页由 API 表单自带保存按钮。
         if (pagerState.currentPage < 3) {
+            // 内容会滑到按钮下面：垫一层与页面底色一致的渐变遮罩，
+            // 避免卡片文字直接压在「开始了解」按钮上（小屏/长文时必现）。
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color(0xFFF4FBFF)),
+                            ),
+                        ),
+            )
             Column(
                 modifier =
                     Modifier
@@ -200,11 +219,14 @@ private fun WelcomePage() {
                 .padding(top = 48.dp, bottom = 240.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 大图标：使用桌面图标（蓝紫渐变+白色眼睛）
+        // 大图标：直接用启动器图标位图（drawable-*/ic_welcome_logo.png，由 mipmap 的
+        // ic_launcher.png 复制而来）。不能引用 R.mipmap.ic_launcher：API 26+ 会解析到
+        // mipmap-anydpi-v26 的 <adaptive-icon> XML，painterResource 只接受矢量/位图，
+        // 遇到自适应图标会抛 IllegalArgumentException 直接闪退。
         Image(
-            painter = painterResource(id = R.mipmap.ic_launcher),
+            painter = painterResource(id = R.drawable.ic_welcome_logo),
             contentDescription = null,
-            modifier = Modifier.size(96.dp),
+            modifier = Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)),
             contentScale = ContentScale.Crop,
         )
         Spacer(modifier = Modifier.height(28.dp))

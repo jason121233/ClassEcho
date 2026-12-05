@@ -155,6 +155,14 @@ class SubtitleManager
                     }
                 result
                     .onSuccess {
+                        // 模型准备是挂起操作，期间用户可能已经松开了语音输入按钮（stopVoiceInput）。
+                        // 旧实现不看 isInputMode 继续 startAudioProcessing：悬浮字幕未激活时
+                        // 会被 startAudioProcessingLocked 的门闩拦下，但 inputModeEngine 已被
+                        // 重新写回，且 _runtimeError 等状态可能与用户看到的不一致。
+                        if (!isInputMode) {
+                            Log.i(LOG_TAG, "startVoiceInput: 模型就绪时语音输入已结束，跳过启动采集")
+                            return@onSuccess
+                        }
                         if (!isRecording) {
                             startAudioProcessing()
                         } else {
@@ -162,6 +170,7 @@ class SubtitleManager
                         }
                     }.onFailure { e ->
                         Log.e(LOG_TAG, "startVoiceInput: 模型准备失败, engine=$actualEngine, lang=$sourceLanguage", e)
+                        if (!isInputMode) return@onFailure
                         _runtimeError.value =
                             buildString {
                                 append("语音输入模型未就绪，请前往模型下载界面下载对应模型")
@@ -1262,6 +1271,8 @@ class SubtitleManager
             carryOverText = ""
             segmentConsumedChars = 0
             lastSegmentText = ""
+            // 字幕被整体清空（停止/重新开始采集）：在途的 AI 流式译文不能再写回任何行
+            translationEpoch.incrementAndGet()
         }
 
         /**
@@ -1326,6 +1337,18 @@ class SubtitleManager
         private val translationVersion = AtomicLong(0)
 
         /**
+         * 字幕会话纪元：只在 [clearSubtitleBuffers]（停止/重新开始采集）时递增。
+         *
+         * AI 流式译文以前用 [translationVersion] 做“是否仍有效”的判断，但那个版本号
+         * 每来一句新话就 +1：老师连读时第二句在第一句的流还没吐完就开始翻译，第一句的
+         * token 从此全部被丢弃，最终 appendTranslationResult 也因版本不符被跳过 ——
+         * 表现就是「AI 翻译模式下只有最后一句有译文」。行级定位已经由
+         * [showStreamingTranslation]/[appendTranslationResult] 按原文匹配保证不会串行，
+         * 这里只需在字幕整体清空时让在途结果失效即可。
+         */
+        private val translationEpoch = AtomicLong(0)
+
+        /**
          * 调度翻译：不 cancel 旧任务，递增版本号，仅最新版本更新 UI（避免连读场景旧句译文丢失）。
          * AI 链路：ASR→LLM 流式（润色+翻译）；LOCAL/CLOUD：ASR→显示原文→翻译→显示译文。
          */
@@ -1334,6 +1357,7 @@ class SubtitleManager
             if (sessionManager.isActive() && !sessionManager.config.value.liveTranslation) return
             // 递增版本号，停止录音时用于使在途结果失效
             val version = translationVersion.incrementAndGet()
+            val epoch = translationEpoch.get()
 
             scope.launch {
                 val state = _subtitleState.value
@@ -1344,7 +1368,7 @@ class SubtitleManager
 
                 // AI 引擎：统一走润色+翻译（X-ASR 已带标点时润色规则近似 no-op，Vosk 无标点时润色生效）
                 if (state.engine == TranslationEngine.AI && text.length >= MIN_POLISH_LENGTH) {
-                    translateWithPolishAndContext(text, state, version)
+                    translateWithPolishAndContext(text, state, epoch)
                 } else {
                     // LOCAL/CLOUD 引擎：直接翻译
                     translateUseCase
@@ -1394,7 +1418,7 @@ class SubtitleManager
         private suspend fun translateWithPolishAndContext(
             originalText: String,
             state: SubtitleState,
-            version: Long,
+            epoch: Long,
         ) {
             val streamed = StringBuilder()
             var lastUiUpdateMs = 0L
@@ -1417,8 +1441,8 @@ class SubtitleManager
                             ),
                         )
                         .collect { token ->
-                            // 旧版本（已被新句取代）的结果直接丢弃，不污染当前行
-                            if (translationVersion.get() != version) return@collect
+                            // 字幕已被整体清空（停止/重启采集）的结果直接丢弃，不污染新一轮
+                            if (translationEpoch.get() != epoch) return@collect
                             firstTokenArrived = true
                             streamed.append(token)
                             val now = android.os.SystemClock.uptimeMillis()
@@ -1429,16 +1453,16 @@ class SubtitleManager
                         }
                 }
                 val text = streamed.toString().trim()
-                if (text.isNotBlank() && translationVersion.get() == version) {
+                if (text.isNotBlank() && translationEpoch.get() == epoch) {
                     appendTranslationResult(originalText, text, state)
                 } else {
-                    // 空结果或旧版本被丢弃：收尾，避免"实时翻译中"指示器卡住
+                    // 空结果或字幕已清空：收尾，避免"实时翻译中"指示器卡住
                     _isTranslating.value = false
                 }
             } catch (e: Exception) {
                 // 失败处理分两类，不再无脑采用半截文本：
                 val partialText = streamed.toString().trim()
-                val stillCurrent = translationVersion.get() == version
+                val stillCurrent = translationEpoch.get() == epoch
                 when {
                     // ① 首 token 已到、且流被外部中断（网络抖动/代理掐断）→ 已有内容可用，采用之。
                     //    但仍记录"经流式中断产出"，便于排查（不再声称是完整结果）。
@@ -1490,10 +1514,22 @@ class SubtitleManager
             val current = _subtitleState.value
             val lines = current.lines
             if (lines.isEmpty()) return
-            val last = lines.last()
-            if (last.sourceText != originalText) return
+            // 按原文定位目标行，而不是固定看最后一行：AI 流式翻译允许连读多句并发，
+            // 前一句的流往往在下一句已经上屏之后才陆续到达；只认 last 会把这些增量全部丢掉，
+            // 前一句就只能等最终 appendTranslationResult 一次性蹦出来。
+            val idx = lines.indexOfLast { it.sourceText == originalText }
+            if (idx < 0) return
+            // 已归档进历史的行要同步改历史缓冲，否则下一次重排会把译文回滚成旧值
+            val historyIdx = historyLines.indexOfLast { it.sourceText == originalText }
+            if (historyIdx >= 0) {
+                historyLines[historyIdx] = historyLines[historyIdx].copy(translatedText = translatedText)
+            }
+            if (currentSourceBuffer.toString() == originalText || currentLineText() == originalText) {
+                currentTranslationBuffer.setLength(0)
+                currentTranslationBuffer.append(translatedText)
+            }
             val updated = lines.toMutableList()
-            updated[updated.size - 1] = last.copy(translatedText = translatedText)
+            updated[idx] = updated[idx].copy(translatedText = translatedText)
             _subtitleState.value = current.copy(lines = updated)
         }
 
@@ -2569,7 +2605,7 @@ class SubtitleManager
             /** VAD 停止 ASR 帧数：连续 1000 帧静音(~30s) 才停止送入 ASR。
              *  课堂里老师看 PPT、等学生反应经常静音 3~10s；原来的 2s 会频繁
              *  pause/reset，恢复时句首必丢一截，表现为“断断续续、时有时无”。 */
-            private const val VAD_STOP_ASR_FRAMES = 1000 // ~2s 停止 ASR
+            private const val VAD_STOP_ASR_FRAMES = 1000 // ~30s 停止 ASR
 
             /** 翻译防抖延迟（毫秒）：避免短时间内重复触发翻译请求 */
             private const val TRANSLATE_DEBOUNCE_MS = 200L

@@ -969,6 +969,9 @@ fun SubtitleScreen(
     val sessionStartedAt by sessionManager.sessionStartedAt.collectAsState()
     val sessionProgress by sessionManager.progress.collectAsState()
     val recentSessions by sessionManager.observeSessions().collectAsStateWithLifecycle(initialValue = emptyList())
+    // 会话配置（参数/录制开关）——必须在组合期用 State 读取，
+    // 直接读 StateFlow.value 会漏掉后续变更，Compose 也不会重组。
+    val sessionConfig by sessionManager.config.collectAsState()
     var showNewCoursePage by remember { mutableStateOf(false) }
     LaunchedEffect(newCourseRequest) {
         if (newCourseRequest) {
@@ -1230,7 +1233,7 @@ fun SubtitleScreen(
 
     if (showNewCoursePage) {
         NewCourseScreen(
-            initial = sessionManager.config.value,
+            initial = sessionConfig,
             defaultCourseName = defaultCourseName,
             onBack = { showNewCoursePage = false },
             onStart = { config, course ->
@@ -1788,7 +1791,7 @@ fun SubtitleScreen(
         EndSessionSheet(
             durationMs =
                 sessionStartedAt?.let { (System.currentTimeMillis() - it).coerceAtLeast(0) } ?: 0L,
-            hasAudio = subtitleManager.classroomSession.config.value.recordAudio,
+            hasAudio = sessionConfig.recordAudio,
             onDismiss = { showEndSheet = false },
             onConfirm = { tasks ->
                 showEndSheet = false

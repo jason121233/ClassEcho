@@ -79,6 +79,11 @@ class OpenAiCloudTranscriber
                     if (!source.exists() || source.length() == 0L) error("录音文件不存在或为空")
 
                     val chunks = splitIfNeeded(source)
+                    // 时长必须在切片被删除之前算好：旧实现放在 finally 删完文件之后，
+                    // estimateDurationMs 读不到文件恒返回 0，费用预估一直是 ¥0.00。
+                    val totalDurationMs =
+                        chunks.lastOrNull()?.let { it.startMs + estimateDurationMs(it.file) }
+                            ?: estimateDurationMs(source)
                     val allSegments = mutableListOf<TranscriptSegment>()
                     val texts = mutableListOf<String>()
                     try {
@@ -99,9 +104,6 @@ class OpenAiCloudTranscriber
                         chunks.filter { it.file != source }.forEach { it.file.delete() }
                     }
                     onProgress(1f)
-                    val totalDurationMs =
-                        chunks.lastOrNull()?.let { it.startMs + estimateDurationMs(it.file) }
-                            ?: estimateDurationMs(source)
                     val minutes = totalDurationMs / 60_000.0
                     Result.success(
                         CloudTranscript(

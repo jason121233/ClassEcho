@@ -212,7 +212,11 @@ class SettingsDataStore(
     }
 
     suspend fun setCloudAsrApiKey(v: String) {
-        context.dataStore.edit { it[CLOUD_ASR_API_KEY] = crypto.encrypt(v.trim()) }
+        // 与其它 Key 字段保持一致：清空时存空串，而不是加密一个空字符串
+        context.dataStore.edit {
+            val key = v.trim()
+            it[CLOUD_ASR_API_KEY] = if (key.isBlank()) "" else crypto.encrypt(key)
+        }
         decryptCache.clear()
     }
 

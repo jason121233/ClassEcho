@@ -1,7 +1,7 @@
 package io.github.ztfang.eye.ui.screens
 
 import android.util.Log
-import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,12 +45,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.ztfang.eye.R
 import io.github.ztfang.eye.domain.model.AsrRoutingTable
@@ -99,7 +99,11 @@ fun LocalModelsScreen(
 ) {
     // 关键：下载 ViewModel 必须挂在 Activity 上，而不是下载页的 NavBackStackEntry。
     // 否则用户一返回，viewModelScope 被取消，6xx MB 的模型下载立即中断。
-    val activity = LocalContext.current as ComponentActivity
+    // 用 LocalActivity 取宿主 Activity（LocalContext 不一定是 Activity，直接强转会在
+    // 预览/多窗口等非 Activity 宿主下抛 ClassCastException）。
+    val activity =
+        checkNotNull(LocalActivity.current) { "LocalModelsScreen 必须挂在 ComponentActivity 上" }
+            as ViewModelStoreOwner
     val settingsViewModel: SettingsViewModel = hiltViewModel(viewModelStoreOwner = activity)
     val allModels by settingsViewModel.allModels.collectAsStateWithLifecycle(emptyList())
     val downloadProgressMap by settingsViewModel.downloadProgressMap.collectAsStateWithLifecycle(emptyMap())

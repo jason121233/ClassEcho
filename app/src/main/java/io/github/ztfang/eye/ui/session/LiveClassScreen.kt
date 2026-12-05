@@ -109,8 +109,11 @@ fun LiveClassScreen(
 
     LaunchedEffect(Unit) {
         session.events.collect { event ->
-            if (event is io.github.ztfang.eye.session.ClassroomEvent.Message) {
-                notice = event.text
+            when (event) {
+                is io.github.ztfang.eye.session.ClassroomEvent.Message -> notice = event.text
+                // 收尾改走 finishAsync 后，由 Manager 的事件驱动跳转；总结在 Manager 自己的
+                // IO scope 里跑，页面被销毁/切后台都不会再把总结掐断。
+                is io.github.ztfang.eye.session.ClassroomEvent.Finished -> onFinished(event.sessionId)
             }
         }
     }
@@ -143,20 +146,19 @@ fun LiveClassScreen(
 
     fun finishClass() {
         if (finishing) return
+        if (!session.isActive()) {
+            onFinished(null)
+            return
+        }
         finishing = true
         finishError = null
         session.pauseSession()
         subtitleManager.stopAudioProcessing(clearSubtitle = false)
         ClassroomAudioService.stop(context)
-        scope.launch {
-            val result = session.finishSession(PostSessionTasks(generateSummary = true))
-            result
-                .onSuccess { id -> onFinished(id) }
-                .onFailure { e ->
-                    finishing = false
-                    finishError = e.message ?: "结束课堂失败，请重试"
-                }
-        }
+        // 没配大模型、或本节课没开识别时不去生成总结：
+        // 以前无条件 generateSummary=true，没配 Key 的用户每次下课都会等一轮 401 再报“总结失败”。
+        val generateSummary = session.config.value.transcribe && subtitleManager.isLlmConfigReady.value
+        session.finishAsync(PostSessionTasks(generateSummary = generateSummary))
     }
 
     Box(
@@ -286,19 +288,17 @@ private fun LiveHeader(
     onTogglePause: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
+    // 标题栏必须是实底：实时稿会自动滚动，旧实现用半透明渐变，长课堂里
+    // 已经滚上去的句子会透在“结束/暂停”按钮后面（真机 1 分 17 秒的课堂即可复现）。
+    // 实底 + 下方 14dp 渐隐条，既挡住文字又保留柔和的过渡。
+    Column(
         modifier =
             modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xF20B0E14), Color(0xCC0B0E14), Color.Transparent),
-                    ),
-                )
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .background(Night),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             HeaderButton(
@@ -348,6 +348,13 @@ private fun LiveHeader(
                 onClick = onTogglePause,
             )
         }
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .background(Brush.verticalGradient(listOf(Night, Night.copy(alpha = 0f)))),
+        )
     }
 }
 
@@ -424,7 +431,7 @@ private fun TranscriptPane(
             androidx.compose.foundation.layout.PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
-                top = 104.dp,
+                top = 120.dp,
                 bottom = 22.dp,
             ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -570,6 +577,7 @@ private fun AnswerPane(
                     question = detectedQuestion,
                     thinking = thinking,
                     liveQa = liveQa,
+                    paused = paused,
                     notice = notice,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
@@ -710,6 +718,7 @@ private fun DetectedQuestionPane(
     question: String,
     thinking: Boolean,
     liveQa: Boolean,
+    paused: Boolean,
     notice: String?,
     modifier: Modifier = Modifier,
 ) {
@@ -763,7 +772,12 @@ private fun DetectedQuestionPane(
                         Text(
                             text =
                                 notice
-                                    ?: "本题没有生成答案。请检查 AI Key、模型和网络后，再问一次。",
+                                    ?: when {
+                                        // 暂停时答案被有意丢弃，不是“没生成”，别让用户去检查 Key
+                                        paused -> "课堂已暂停，继续后老师再问到时会重新作答。"
+                                        !liveQa -> "本节课未开启课堂答题，可在开始课堂时勾选。"
+                                        else -> "本题没有生成答案。请检查 AI Key、模型和网络后，再问一次。"
+                                    },
                             color = if (notice.isNullOrBlank()) InkMuted else Danger,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,

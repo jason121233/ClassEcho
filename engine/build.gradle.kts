@@ -60,4 +60,7 @@ dependencies {
     // 来源：https://github.com/k2-fsa/sherpa-onnx/releases（sherpa-onnx-*-android.tar.bz2）
     ksp(libs.hilt.compiler)
     testImplementation(libs.junit)
+    // JVM 单测里 android.jar 的 org.json 只是桩（returnDefaultValues 下 optString 恒返回空），
+    // 要验证 Claude SSE 解析这类 JSON 逻辑必须用真实实现。
+    testImplementation("org.json:json:20240303")
 }

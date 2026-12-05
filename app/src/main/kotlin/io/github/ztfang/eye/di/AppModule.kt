@@ -143,6 +143,8 @@ object AppModule {
                     redactHeader("X-Naver-Client-Secret")
                     redactHeader("Ocp-Apim-Subscription-Key")
                     redactHeader("api-key")
+                    // Claude Messages API 的凭据走 x-api-key，此前漏脱敏，DEBUG 日志会明文打出 Key
+                    redactHeader("x-api-key")
                 },
             )
         }

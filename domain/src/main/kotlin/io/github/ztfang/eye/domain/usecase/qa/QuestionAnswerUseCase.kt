@@ -34,6 +34,9 @@ class QuestionAnswerUseCase
         /**
          * @param context 调用方提供的课堂上下文（通常从上一问开始）；为 null 时退回最近 final。
          * @return null 表示不是提问、被节流或正在处理；否则为判定与答案。
+         * @throws Exception 引擎调用失败（网络、超时、Key 无效等）时向上抛出，调用方据此提示用户。
+         *   以前这里把失败吞成 null，和「LLM 判定不是提问」无法区分，表现为“识别到提问”
+         *   卡片闪一下就消失，用户不知道是没网还是没识别到。
          */
         suspend fun onFinal(
             utterance: String,
@@ -57,10 +60,7 @@ class QuestionAnswerUseCase
                 if (recentQuestions.keys.any { QuestionRuleFilter.similar(it, normalized) }) return null
 
                 val started = System.currentTimeMillis()
-                val result =
-                    engine.analyze(context = promptContext, utterance = clean).getOrElse {
-                        return null
-                    }
+                val result = engine.analyze(context = promptContext, utterance = clean).getOrThrow()
                 if (!result.isQuestion || result.confidence < MIN_CONFIDENCE) return null
 
                 lastAnswerAt = nowMs

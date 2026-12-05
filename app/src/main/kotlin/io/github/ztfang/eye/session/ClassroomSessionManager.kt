@@ -14,6 +14,7 @@ import io.github.ztfang.eye.domain.model.QaResult
 import io.github.ztfang.eye.domain.model.SessionConfig
 import io.github.ztfang.eye.domain.model.TranscriptSegment
 import io.github.ztfang.eye.domain.repository.SessionRepository
+import io.github.ztfang.eye.domain.repository.SettingsRepository
 import io.github.ztfang.eye.domain.usecase.qa.QuestionAnswerUseCase
 import io.github.ztfang.eye.domain.usecase.qa.QuestionRuleFilter
 import io.github.ztfang.eye.domain.usecase.summary.SummarizeLectureUseCase
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -48,6 +50,7 @@ class ClassroomSessionManager
         private val cloudTranscriber: CloudTranscriber,
         private val summarizeLecture: SummarizeLectureUseCase,
         private val questionAnswer: QuestionAnswerUseCase,
+        private val settingsRepository: SettingsRepository,
     ) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -84,9 +87,18 @@ class ClassroomSessionManager
         private val _detectedQuestion = MutableStateFlow<String?>(null)
         val detectedQuestion: StateFlow<String?> = _detectedQuestion.asStateFlow()
 
-        /** 当前请求尚未结束时到达的最新提问，串行补答，不丢问题。 */
+        /** 当前请求尚未结束时到达的最新提问，串行补答，不丢问题。所有读写都在 [qaSubmitLock] 内完成。 */
         private var pendingQuestion: String? = null
         private var pendingContext: List<String> = emptyList()
+
+        /**
+         * 答题提交锁：保护 [_qaThinking] 的「检查→置位」与 [pendingQuestion]/[pendingContext] 的读写。
+         *
+         * 旧实现是无锁的普通 var：final 行在主线程、partial 防抖在 IO 线程，两条路径可能同时
+         * 看到 `_qaThinking=false` 并各自发起一次 LLM 调用（同一问答两次、扣两次费），
+         * 或在 finally 弹出排队问题时与新的写入互相覆盖丢问题。
+         */
+        private val qaSubmitLock = Any()
 
         /**
          * 从上一问开始的课堂上下文。
@@ -145,8 +157,10 @@ class ClassroomSessionManager
             if (!isActive() || _isPaused.value) return
             pausedAt = System.currentTimeMillis()
             _isPaused.value = true
-            pendingQuestion = null
-            pendingContext = emptyList()
+            synchronized(qaSubmitLock) {
+                pendingQuestion = null
+                pendingContext = emptyList()
+            }
             partialQaJob?.cancel()
             partialQaJob = null
             lastPartialQuestion = null
@@ -177,6 +191,19 @@ class ClassroomSessionManager
                 }
                 try {
                     val id = sessionRepository.createSession(courseName.ifBlank { "未命名课程" }, config)
+                    // 录音分片先落地，再把会话标记为「进行中」。
+                    // 旧实现先置 _activeSessionId 再 start 录音：start 是挂起函数，主线程可能已经
+                    // 收到那个中间值并把全屏课堂页拉起来，随后 start 失败把 id 清空，页面却留在
+                    // 一个不存在的课堂上；同时 _sessionStartedAt 也残留为非空。
+                    if (config.recordAudio) {
+                        val bitRate = if (config.highQualityAudio) 128_000 else 64_000
+                        val started = recorder.start(id, 16_000, bitRate)
+                        if (started.isFailure) {
+                            runCatching { recorder.abort() }
+                            sessionRepository.updateStatus(id, "FAILED")
+                            return@withContext Result.failure(started.exceptionOrNull() ?: IllegalStateException("录音启动失败"))
+                        }
+                    }
                     _config.value = config
                     this@ClassroomSessionManager.currentCourseName = courseName.ifBlank { "未命名课程" }
                     _courseName.value = this@ClassroomSessionManager.currentCourseName
@@ -192,8 +219,10 @@ class ClassroomSessionManager
                     _answer.value = null
                     _detectedQuestion.value = null
                     _answerHistory.value = emptyList()
-                    pendingQuestion = null
-                    pendingContext = emptyList()
+                    synchronized(qaSubmitLock) {
+                        pendingQuestion = null
+                        pendingContext = emptyList()
+                    }
                     partialQaJob?.cancel()
                     partialQaJob = null
                     lastPartialQuestion = null
@@ -202,17 +231,10 @@ class ClassroomSessionManager
                     qaErrorNotified = false
                     _activeSessionId.value = id
                     _sessionStartedAt.value = startedAt
-
-                    if (config.recordAudio) {
-                        val bitRate = if (config.highQualityAudio) 128_000 else 64_000
-                        recorder.start(id, 16_000, bitRate).onFailure {
-                            _activeSessionId.value = null
-                            sessionRepository.updateStatus(id, "FAILED")
-                            return@withContext Result.failure(it)
-                        }
-                    }
                     Result.success(id)
                 } catch (e: Exception) {
+                    _activeSessionId.value = null
+                    _sessionStartedAt.value = null
                     Result.failure(e)
                 }
             }
@@ -315,7 +337,9 @@ class ClassroomSessionManager
         /** 由 SubtitleManager.emitRow 在收口出一整句时调用。 */
         fun onFinalRow(text: String) {
             val id = _activeSessionId.value ?: return
-            if (_isPaused.value) return
+            // 暂停/结束流程里 stopAudioProcessing 会把暂停前已上屏的半句补成 final 行；
+            // 这些内容是暂停前说的，必须进实时稿，只是不再触发答题。
+            val paused = _isPaused.value
             // final 已到，取消同一句的 partial 兜底，避免 partial/final 各答一次。
             partialQaJob?.cancel()
             partialQaJob = null
@@ -339,17 +363,16 @@ class ClassroomSessionManager
                 }
             }
 
-            if (_config.value.liveQa) {
-                // 先用本地规则把问题亮出来，不依赖 LLM 是否配置成功。
-                if (QuestionRuleFilter.classify(clean).isQuestion) {
-                    // 只更新“疑似提问”，不撤上一问答案：新答案到达前，底部继续显示
-                    // 上一个已回答的问题，避免出现空窗或“问题 A + 答案 B”错配。
-                    _detectedQuestion.value = clean
-                    Log.d(TAG, "detected question: $clean")
-                    requestAnswer(clean, contextForFinalQuestion(clean))
-                } else {
-                    appendQaContext(clean)
-                }
+            if (paused || !_config.value.liveQa) return
+            // 先用本地规则把问题亮出来，不依赖 LLM 是否配置成功。
+            if (QuestionRuleFilter.classify(clean).isQuestion) {
+                // 只更新“疑似提问”，不撤上一问答案：新答案到达前，底部继续显示
+                // 上一个已回答的问题，避免出现空窗或“问题 A + 答案 B”错配。
+                _detectedQuestion.value = clean
+                Log.d(TAG, "detected question: $clean")
+                requestAnswer(clean, contextForFinalQuestion(clean))
+            } else {
+                appendQaContext(clean)
             }
         }
 
@@ -359,26 +382,35 @@ class ClassroomSessionManager
          * ASR 常把“先问大家一句”和真正的疑问句切成两行 final；如果上一问的 LLM
          * 还在返回，旧实现会直接丢掉后一行，表现就是“字幕有、答案没有”。
          * 这里把最新一条排队，等当前请求结束后补答。
+         *
+         * 「检查 _qaThinking → 占位 → 登记排队」必须在 [qaSubmitLock] 内原子完成：
+         * final 行来自主线程、partial 防抖来自 IO 线程，无锁时两条路径可能同时看到
+         * `_qaThinking=false` 各发一次请求（同一问答两次），或 finally 弹出排队问题时
+         * 与新的写入互相覆盖丢问题。
          */
         private fun requestAnswer(
             question: String,
             context: List<String> = emptyList(),
         ) {
             if (_isPaused.value) return
-            if (_qaThinking.value) {
-                pendingQuestion = question
-                pendingContext = context
-                Log.d(TAG, "queue question while answering: $question context=${context.size}")
-                return
+            synchronized(qaSubmitLock) {
+                if (_qaThinking.value) {
+                    pendingQuestion = question
+                    pendingContext = context
+                    Log.d(TAG, "queue question while answering: $question context=${context.size}")
+                    return
+                }
+                _qaThinking.value = true
             }
-            _qaThinking.value = true
             scope.launch {
                 try {
                     val result = questionAnswer.onFinal(question, context)
                     // 暂停期间返回的旧答案不再上屏，避免“暂停了还在答题”。
                     if (result != null && !_isPaused.value) {
-                        if (pendingQuestion == null) {
-                            _detectedQuestion.value = result.question.ifBlank { question }
+                        synchronized(qaSubmitLock) {
+                            if (pendingQuestion == null) {
+                                _detectedQuestion.value = result.question.ifBlank { question }
+                            }
                         }
                         _answer.value = result
                         val existing = _answerHistory.value
@@ -392,8 +424,9 @@ class ClassroomSessionManager
                         // LLM 判定这不是提问（或该句被去重/节流）。若此前还没有答案，
                         // 撤掉“识别到提问”卡片，避免把“请问一下大家”这类过渡语
                         // 误显示成“本题没有生成答案”。有排队问题时保留它。
+                        // 注意：引擎异常（网络/配置）不走这里而是进 catch，卡片保留并提示一次。
                         if (_answer.value == null) {
-                            _detectedQuestion.value = pendingQuestion
+                            _detectedQuestion.value = synchronized(qaSubmitLock) { pendingQuestion }
                         }
                     }
                 } catch (e: Exception) {
@@ -406,11 +439,15 @@ class ClassroomSessionManager
                         )
                     }
                 } finally {
-                    _qaThinking.value = false
-                    val next = pendingQuestion
-                    val nextContext = pendingContext
-                    pendingQuestion = null
-                    pendingContext = emptyList()
+                    var next: String? = null
+                    var nextContext: List<String> = emptyList()
+                    synchronized(qaSubmitLock) {
+                        _qaThinking.value = false
+                        next = pendingQuestion
+                        nextContext = pendingContext
+                        pendingQuestion = null
+                        pendingContext = emptyList()
+                    }
                     if (next != null && next != question && !_isPaused.value) {
                         Log.d(TAG, "answer queued question: $next context=${nextContext.size}")
                         requestAnswer(next, nextContext)
@@ -452,8 +489,10 @@ class ClassroomSessionManager
             _answer.value = null
             _detectedQuestion.value = null
             _answerHistory.value = emptyList()
-            pendingQuestion = null
-            pendingContext = emptyList()
+            synchronized(qaSubmitLock) {
+                pendingQuestion = null
+                pendingContext = emptyList()
+            }
             partialQaJob?.cancel()
             partialQaJob = null
             lastPartialQuestion = null
@@ -462,7 +501,10 @@ class ClassroomSessionManager
 
         /** 供 UI 调用：收尾任务跑在 Manager 自己的 IO scope，页面销毁不会取消上传/总结。 */
         fun finishAsync(tasks: PostSessionTasks) {
-            scope.launch { finishSession(tasks) }
+            scope.launch {
+                runCatching { finishSession(tasks) }
+                    .onFailure { _events.tryEmit(ClassroomEvent.Message("结束课堂失败：${it.message ?: "未知错误"}")) }
+            }
         }
 
         fun retranscribeAsync(sessionId: Long) {
@@ -474,7 +516,12 @@ class ClassroomSessionManager
         }
 
         fun exportAsync(sessionId: Long) {
-            scope.launch { exportMarkdown(sessionId) }
+            // 以前导出失败完全不吭声（只把 Result 丢掉），用户点了没反应也不知道为什么。
+            // 现在失败也发一条提示，成功提示由 exportMarkdown 内部发出。
+            scope.launch {
+                exportMarkdown(sessionId)
+                    .onFailure { _events.tryEmit(ClassroomEvent.Message("导出失败：${it.message ?: "未知错误"}")) }
+            }
         }
 
         suspend fun finishSession(tasks: PostSessionTasks): Result<Long> =
@@ -488,8 +535,10 @@ class ClassroomSessionManager
                 }
                 val duration = (endedAt - startedAt - totalPausedMs).coerceAtLeast(0)
                 _isPaused.value = false
-                pendingQuestion = null
-                pendingContext = emptyList()
+                synchronized(qaSubmitLock) {
+                    pendingQuestion = null
+                    pendingContext = emptyList()
+                }
                 partialQaJob?.cancel()
                 partialQaJob = null
                 clearQaContext()
@@ -514,7 +563,10 @@ class ClassroomSessionManager
                         _events.tryEmit(ClassroomEvent.Message("录音保存失败：${it.message ?: "未知错误"}"))
                     }
                 }
-                sessionRepository.finishSession(id, duration, audioPath, audioSize, "REVIEW")
+                // 数据库写失败不能让整个收尾流程抛出未捕获异常（Manager scope 没有
+                // CoroutineExceptionHandler，直接抛会崩掉进程）；提示后继续把内存状态复位。
+                runCatching { sessionRepository.finishSession(id, duration, audioPath, audioSize, "REVIEW") }
+                    .onFailure { _events.tryEmit(ClassroomEvent.Message("保存课堂记录失败：${it.message ?: "未知错误"}")) }
                 _activeSessionId.value = null
                 _sessionStartedAt.value = null
                 totalPausedMs = 0L
@@ -533,7 +585,11 @@ class ClassroomSessionManager
                     }
                     var exportPath: String? = null
                     if (tasks.exportMarkdown) {
-                        exportMarkdown(id).onSuccess { exportPath = it }
+                        // 导出失败以前被静默吞掉（课程名含 / : 等非法字符时文件写不出来），
+                        // 用户以为已经导出。现在明确提示，课堂本身仍然正常结束。
+                        exportMarkdown(id)
+                            .onSuccess { exportPath = it }
+                            .onFailure { _events.tryEmit(ClassroomEvent.Message("导出 Markdown 失败：${it.message ?: "未知错误"}")) }
                     }
                     if (tasks.deleteAudio && audioPath != null) {
                         audioPath?.let { runCatching { File(it).delete() } }
@@ -605,6 +661,13 @@ class ClassroomSessionManager
                         _events.tryEmit(ClassroomEvent.Message(msg))
                         return@withContext Result.failure(IllegalStateException(msg))
                     }
+                    // SummarizeLectureUseCase.isReady() 恒为 true；真正的门闩是 API Key / URL。
+                    // 没配大模型时直接给出可操作的提示，而不是把请求发出去收回 401 再报“总结失败”。
+                    if (!settingsRepository.isLlmConfigReady.first()) {
+                        val msg = "尚未配置大模型，无法生成总结（设置 → API 设置）"
+                        _events.tryEmit(ClassroomEvent.Message(msg))
+                        return@withContext Result.failure(IllegalStateException(msg))
+                    }
                     _progress.value = SessionProgress("正在生成总结", 0.02f)
                     val summary =
                         summarizeLecture.summarize(text) { fraction ->
@@ -633,9 +696,14 @@ class ClassroomSessionManager
                     val dir = (context.getExternalFilesDir("exports") ?: File(context.filesDir, "exports"))
                         .apply { mkdirs() }
                     val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(session.startedAt))
-                    val file = File(dir, "课堂_${session.courseName.take(20)}_$stamp.md")
+                    // 课程名是用户随手输入的，可能含 / \ : * ? " < > | 等文件名非法字符，
+                    // 直接拼接会在 writeText 时抛 IOException，导致“导出成功却找不到文件”。
+                    val safeCourse = session.courseName.replace(UNSAFE_FILENAME_CHARS, "_").trim().ifBlank { "未命名课程" }
+                    val file = File(dir, "课堂_${safeCourse.take(20)}_$stamp.md")
                     file.writeText(buildMarkdown(session, summary))
-                    _events.tryEmit(ClassroomEvent.Message("已导出：${file.absolutePath}"))
+                    // 只提示文件名：/storage/emulated/0/Android/data/... 这种路径
+                    // Android 11+ 的文件管理器根本进不去，给用户看也没用。
+                    _events.tryEmit(ClassroomEvent.Message("已导出：${file.name}"))
                     Result.success(file.absolutePath)
                 } catch (e: Exception) {
                     Result.failure(e)
@@ -692,6 +760,11 @@ class ClassroomSessionManager
                     }
                     val merged = File(dir, "lecture.m4a")
                     val mergedOk = M4aMerger.merge(shards, merged)
+                    // 合并失败时 MediaMuxer 可能留下一个 0 字节/不完整的 lecture.m4a，
+                    // 不清掉会在下次恢复或播放时被当成有效音频。
+                    if (!mergedOk || !merged.exists() || merged.length() == 0L) {
+                        runCatching { merged.delete() }
+                    }
                     val audio = if (mergedOk && merged.exists() && merged.length() > 0) merged else shards.last()
                     sessionRepository.finishSession(
                         session.id,
@@ -732,7 +805,12 @@ class ClassroomSessionManager
                 appendLine("- 实时稿：${session.rowCount} 句，${session.realtimeText.length} 字")
                 val refined = session.refinedText
                 if (refined != null) appendLine("- 精修稿：${refined.length} 字")
-                if (session.audioPath != null) appendLine("- 录音：${session.audioPath}（${formatSize(session.audioSizeBytes)}）")
+                // 录音只写文件名和大小：以前写 audioPath 会把
+                // /data/user/0/io.github.ztfang.eye/... 这种设备内部路径导进 Markdown，
+                // 拿到文件的人（PC、其他 App）根本打不开，也算内部路径泄露。
+                if (session.audioPath != null) {
+                    appendLine("- 录音：${File(session.audioPath).name}（${formatSize(session.audioSizeBytes)}）")
+                }
                 appendLine()
                 if (!summary.isEmpty()) {
                     appendLine("## 课程总结")
@@ -797,6 +875,9 @@ class ClassroomSessionManager
             private const val MAX_QA_CONTEXT_ROWS = 14
             private const val MAX_QA_CONTEXT_CHARS = 1_800
             private const val MAX_CONTEXT_ROW_CHARS = 500
+
+            /** Windows/Linux/macOS 文件名都不允许的字符，导出课程名前统一替换成下划线。 */
+            private val UNSAFE_FILENAME_CHARS = Regex("""[\\/:*?"<>|\x00-\x1F]""")
         }
     }
 

@@ -99,7 +99,13 @@ class MediaCodecRecorder
                     }
                     val merged = File(dir, "lecture.m4a")
                     val mergedOk = M4aMerger.merge(shardFiles.toList(), merged)
-                    val output = if (mergedOk && merged.exists()) merged else shardFiles.last()
+                    // 合并失败时 MediaMuxer 可能留下 0 字节/不完整的 lecture.m4a；
+                    // 不清掉会一直占着空间，还可能在下次恢复时被误当成有效音频。
+                    if (!mergedOk || !merged.exists() || merged.length() == 0L) {
+                        runCatching { merged.delete() }
+                    }
+                    val output =
+                        if (mergedOk && merged.exists() && merged.length() > 0L) merged else shardFiles.last()
                     val durationMs = if (sampleRate > 0) samplesWritten.get() * 1000 / sampleRate else 0
                     Result.success(
                         RecordingResult(

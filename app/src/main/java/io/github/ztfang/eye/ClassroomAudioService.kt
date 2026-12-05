@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import dagger.hilt.android.AndroidEntryPoint
@@ -47,7 +48,18 @@ class ClassroomAudioService : Service() {
             } else {
                 0
             }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        // startForeground 在以下情况会抛异常而不是返回 false：
+        //  · Android 12+ 应用处于后台时启动（START_STICKY 被系统拉起、或页面已不可见）；
+        //  · 麦克风权限在课堂暂停期间被用户在系统设置里撤掉（SecurityException）。
+        // 以前这里直接崩掉整个进程，课堂文字全部丢失；现在改为放弃前台化并结束服务，
+        // 由 LiveClassScreen 的“继续上课”重新拉起（那时会重新校验权限）。
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        } catch (e: Exception) {
+            Log.w(TAG, "startForeground failed, stop service: ${e.javaClass.simpleName}: ${e.message}")
+            stopSelf()
+            return
+        }
         acquireWakeLock()
     }
 
@@ -130,6 +142,7 @@ class ClassroomAudioService : Service() {
     }
 
     companion object {
+        private const val TAG = "ClassroomAudioService"
         private const val CHANNEL_ID = "classroom_audio"
         private const val NOTIFICATION_ID = 4201
         private const val EXTRA_CLEAR_SUBTITLE = "clear_subtitle"
@@ -139,17 +152,29 @@ class ClassroomAudioService : Service() {
         @Volatile
         private var preserveSubtitlesOnDestroy = false
 
+        /**
+         * 拉起课堂音频服务。
+         * @return 服务是否成功启动。startForegroundService 本身也可能抛异常
+         *   （Android 12+ 后台启动限制 ForegroundServiceStartNotAllowedException），
+         *   以前在“继续上课”时没有麦克风权限会直接崩溃。
+         */
         fun start(
             context: Context,
             clearSubtitle: Boolean = true,
-        ) {
+        ): Boolean {
             val intent =
                 Intent(context, ClassroomAudioService::class.java)
                     .putExtra(EXTRA_CLEAR_SUBTITLE, clearSubtitle)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "start service failed: ${e.javaClass.simpleName}: ${e.message}")
+                false
             }
         }
 
