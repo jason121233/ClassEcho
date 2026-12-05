@@ -6,6 +6,7 @@
 
 > 当前版本：**v1.5.8**（versionCode 19）  
 > 安装包：[GitHub Releases](https://github.com/jason121233/ClassEcho/releases/latest)  
+> English README：[README.en.md](README.en.md)  
 > 源码许可：[PolyForm Noncommercial 1.0.0](LICENSE)（source-available，非 OSI 开源）
 
 ---
