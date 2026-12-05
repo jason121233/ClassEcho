@@ -10,7 +10,8 @@ included at `LICENSES/Apache-2.0.txt`.
 
 Original and modified portions created for ClassEcho are licensed under the
 PolyForm Noncommercial License 1.0.0 (see `LICENSE`). The project as a whole
-is source-available and may not be used for commercial purposes.
+is source-available and may not be used for commercial purposes. This does not
+reduce the rights granted by the Apache-2.0 license for the upstream code.
 
 Third-party components include, but are not limited to:
 

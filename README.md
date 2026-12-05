@@ -335,6 +335,8 @@ AudioRecord 16 kHz
 - 这是 **source-available** 许可，不是 OSI 认可的开源许可。源码公开不等于可以商用。
 - 如需商业授权，请另行联系版权方。
 
+> 注意：本项目基于 EyeOpener-Translator 改造，上游代码本身仍按 Apache-2.0 授权，而 Apache-2.0 允许商业使用。上述“不可商用”约束适用于本项目原创部分及整体组合作品；如果你只使用上游代码，请遵循 Apache-2.0。你不得利用本项目的整体组合规避上游许可证的权利。
+
 ### 上游与第三方
 
 本项目基于 [EyeOpener-Translator](https://github.com/zt-Fang/EyeOpener-Translator) 改造。上游代码按 **Apache License 2.0** 授权，相关版权和许可声明保留在 [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt) 与 [NOTICE](NOTICE) 中。
