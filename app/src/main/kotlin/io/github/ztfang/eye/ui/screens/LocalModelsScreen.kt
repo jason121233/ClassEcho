@@ -28,10 +28,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -55,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -112,15 +117,32 @@ private data class PendingDelete(
 )
 
 /**
- * 模型下载页面。
+ * 本地模型页的三级分类。
  *
- * 仅展示可下载的语言识别模型，无小标题/提示卡片。
- * 顺序：X-ASR（中英文）→ Nemotron 3.5（多语种）→ BN Vosk（孟加拉语）→ 各 Vosk 语种。
+ * 一级 = 整个设置页；二级 = 本页（[LocalModelsScreen] 且 section == null，只列三个分类入口）；
+ * 三级 = 分类内的具体条目：答题模型（本地大模型）/ 语音识别（Sherpa-ONNX、Vosk）/ 知识库（基础库、讲义、扩展包）。
+ */
+enum class LocalModelsSection(
+    val title: String,
+    val route: String,
+) {
+    ANSWER("答题模型", "local_models/answer"),
+    ASR("语音识别", "local_models/asr"),
+    KNOWLEDGE("知识库", "local_models/knowledge"),
+}
+
+/**
+ * 本地模型设置页。
+ *
+ * [section] 为 null 时是二级「分类总览」：只放三张分类卡片，不再把十几张模型卡平铺在一页里；
+ * 否则渲染该分类的三级页面。下载 ViewModel 一律挂在 Activity 上，在分类之间来回切换不会中断下载。
  */
 @Composable
 fun LocalModelsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    section: LocalModelsSection? = null,
+    onOpenSection: (LocalModelsSection) -> Unit = {},
 ) {
     // 关键：下载 ViewModel 必须挂在 Activity 上，而不是下载页的 NavBackStackEntry。
     // 否则用户一返回，viewModelScope 被取消，6xx MB 的模型下载立即中断。
@@ -220,10 +242,33 @@ fun LocalModelsScreen(
             )
         }
 
+    // 二级总览卡片上的一句话状态：让用户不进三级页也能看到各类当前的启用情况
+    val selectedModel = LocalLlmModel.fromId(localLlmModelId)
+    val selectedInstalled = localLlmStates[localLlmModelId]?.installed == true
+    val answerSummary =
+        when (val runtimeState = localRuntimeState) {
+            is LocalLlmRuntimeState.Ready -> "已加载 ${selectedModel.shortName}"
+            is LocalLlmRuntimeState.Loading -> "正在加载 ${selectedModel.shortName}…"
+            is LocalLlmRuntimeState.Error -> "加载失败，点进去查看"
+            LocalLlmRuntimeState.Unsupported -> "本机不支持本地模型"
+            LocalLlmRuntimeState.Idle ->
+                if (selectedInstalled) "已启用 ${selectedModel.shortName}" else "尚未启用，0.5B / 1.5B 已内置"
+        } + " · 来源：" + if (aiBackend == AiBackend.LOCAL) "本地" else "云端"
+    val bundledAsrCount = sherpaOnnxModels.count { it == SherpaOnnxModel.X_ASR_ZH_EN_960MS || it == SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 }
+    val downloadedAsrCount =
+        sherpaOnnxModels.count { model ->
+            allModels.find { it.modelName == ModelCatalog.sherpaOnnxModelName(model.modelId) }.isAvailable()
+        } + voskLanguages.count { lang ->
+            allModels.find { it.modelName == ModelCatalog.voskModelName(lang.code) }.isAvailable()
+        }
+    val asrSummary = "内置 $bundledAsrCount 个 · 已下载 $downloadedAsrCount 个 · ${voskLanguages.size} 种语言可选"
+    val installedPackCount = KnowledgePack.entries.count { knowledgePackStates[it.id]?.installed == true }
+    val knowledgeSummary = "知识包 $installedPackCount / ${KnowledgePack.entries.size} · 讲义 ${importedDocs.size} 份"
+
     Column(
         modifier = modifier.fillMaxSize(),
     ) {
-        // 顶部栏：圆形玻璃返回按钮 + 标题
+        // 顶部栏：圆形玻璃返回按钮 + 标题（三级页标题换成分类名）
         Row(
             modifier =
                 Modifier
@@ -250,7 +295,7 @@ fun LocalModelsScreen(
             }
             Spacer(Modifier.width(Dimens.SpaceSm))
             Text(
-                text = stringResource(R.string.settings_row_local),
+                text = section?.title ?: stringResource(R.string.settings_row_local),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -259,190 +304,253 @@ fun LocalModelsScreen(
 
         Spacer(modifier = Modifier.height(Dimens.SpaceSm))
 
-        // 网络提示：多语种模型需访问 HuggingFace
-        Surface(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Dimens.ScreenPaddingH),
-            shape = RoundedCornerShape(Dimens.CornerMd),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = Dimens.SpaceMd, vertical = Dimens.SpaceSm),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = "中英文与多语种模型已直接内置在安装包中：首次启动会在本机自动解压，无需下载、也不需要联网。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-                Text(
-                    text = "其余语言模型仍可下载；离开本页或返回设置不会中断，再次进入可查看进度。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(Dimens.SpaceSm))
-
-        // 直接列出所有模型
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(Dimens.SpaceSm),
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Dimens.ScreenPaddingH)
-                    .weight(1f),
-            contentPadding = PaddingValues(bottom = Dimens.SpaceLg),
-        ) {
-            item(key = "local_ai") {
-                LocalAiSection(
-                    aiBackend = aiBackend,
-                    selectedModelId = localLlmModelId,
-                    fallbackEnabled = localFallbackEnabled,
-                    fallbackThreshold = localFallbackThreshold,
-                    asrCorrectionEnabled = localAsrCorrectionEnabled,
-                    cloudConfigReady = cloudConfigReady,
-                    modelStates = localLlmStates,
-                    packStates = knowledgePackStates,
-                    runtimeState = localRuntimeState,
-                    stats = knowledgeStats,
-                    importedDocs = importedDocs,
-                    message = localAiMessage,
-                    onSelectBackend = settingsViewModel::selectAiBackend,
-                    onFallbackEnabledChange = settingsViewModel::setLocalCloudFallbackEnabled,
-                    onFallbackThresholdChange = settingsViewModel::setLocalFallbackThreshold,
-                    onAsrCorrectionEnabledChange = settingsViewModel::setLocalAsrCorrectionEnabled,
-                    onSelectModel = settingsViewModel::selectLocalLlmModel,
-                    onPrepareModel = settingsViewModel::prepareLocalModel,
-                    onCancelModel = settingsViewModel::cancelLocalModel,
-                    onDeleteModel = settingsViewModel::deleteLocalModel,
-                    onUnloadModel = settingsViewModel::unloadLocalModel,
-                    onTestModel = settingsViewModel::testLocalModel,
-                    onImport = {
-                        importDocument.launch(arrayOf("text/plain", "text/markdown", "text/x-markdown", "application/octet-stream"))
-                    },
-                    onDeleteImported = settingsViewModel::deleteImportedDocument,
-                    onDownloadPack = settingsViewModel::downloadKnowledgePack,
-                    onDeletePack = settingsViewModel::deleteKnowledgePack,
-                )
-            }
-
-            // Sherpa-ONNX 系列模型
-            items(sherpaOnnxModels) { model ->
-                val modelName = ModelCatalog.sherpaOnnxModelName(model.modelId)
-                val modelState = allModels.find { it.modelName == modelName }
-                val isDownloaded = modelState.isAvailable()
-                val isDownloading = modelState.isInProgress() || downloadProgressMap.containsKey(modelName)
-                val progress =
-                    downloadProgressMap[modelName]?.fraction ?: modelState?.progress ?: 0f
-
-                // 关键UI判断日志（SideEffect：每次组合成功后执行）
-                androidx.compose.runtime.SideEffect {
-                    Log.d(TAG_UI, "[UI_SHERPA] ${model.modelId.take(30)}...: modelName=$modelName")
-                    Log.d(
-                        TAG_UI,
-                        "    allModels中是否存在=${modelState != null}" +
-                            " status=${modelState?.status?.name} progress=${modelState?.progress}" +
-                            " localPath=${modelState?.localPath}" +
-                            " localPath.exists=${modelState?.localPath?.let { File(it).exists() }}",
-                    )
-                    Log.d(TAG_UI, "    计算结果: isDownloaded=$isDownloaded  isDownloading=$isDownloading  progress=$progress")
+        when (section) {
+            // ---------- 二级：分类总览 ----------
+            null ->
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(Dimens.SpaceSm),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = Dimens.ScreenPaddingH),
+                    contentPadding = PaddingValues(bottom = Dimens.SpaceLg),
+                ) {
+                    item(key = "overview") {
+                        LocalModelsOverview(
+                            answerSummary = answerSummary,
+                            asrSummary = asrSummary,
+                            knowledgeSummary = knowledgeSummary,
+                            onOpen = onOpenSection,
+                        )
+                    }
                 }
 
-                // 每个模型独立配色：X-ASR 青绿、Nemotron NVIDIA绿、BN 橙黄
-                val (accentStart, accentEnd) =
-                    when (model) {
-                        SherpaOnnxModel.X_ASR_ZH_EN_960MS ->
-                            Color(0xFF4DD0E1) to Color(0xFF81C784)
-                        SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 ->
-                            Color(0xFFFF8A65) to Color(0xFFE53935)
-                        SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 ->
-                            Color(0xFF76B900) to Color(0xFF4CAF50)
-                        SherpaOnnxModel.BN_VOSK_2026_02_09 ->
-                            Color(0xFFFFB74D) to Color(0xFFFF8A65)
+            // ---------- 三级：答题模型 ----------
+            LocalModelsSection.ANSWER ->
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(Dimens.SpaceSm),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = Dimens.ScreenPaddingH),
+                    contentPadding = PaddingValues(bottom = Dimens.SpaceLg),
+                ) {
+                    item(key = "answer") {
+                        LocalAnswerSection(
+                            aiBackend = aiBackend,
+                            selectedModelId = localLlmModelId,
+                            fallbackEnabled = localFallbackEnabled,
+                            fallbackThreshold = localFallbackThreshold,
+                            cloudConfigReady = cloudConfigReady,
+                            modelStates = localLlmStates,
+                            runtimeState = localRuntimeState,
+                            message = localAiMessage,
+                            onSelectBackend = settingsViewModel::selectAiBackend,
+                            onFallbackEnabledChange = settingsViewModel::setLocalCloudFallbackEnabled,
+                            onFallbackThresholdChange = settingsViewModel::setLocalFallbackThreshold,
+                            onSelectModel = settingsViewModel::selectLocalLlmModel,
+                            onPrepareModel = settingsViewModel::prepareLocalModel,
+                            onCancelModel = settingsViewModel::cancelLocalModel,
+                            onDeleteModel = settingsViewModel::deleteLocalModel,
+                            onUnloadModel = settingsViewModel::unloadLocalModel,
+                            onTestModel = settingsViewModel::testLocalModel,
+                        )
                     }
-                // 标题国际化：X-ASR / FireRed / Nemotron 走 strings.xml，BN 用原生孟加拉文
-                val modelTitle =
-                    when (model) {
-                        SherpaOnnxModel.X_ASR_ZH_EN_960MS ->
-                            stringResource(R.string.local_model_x_asr_name)
-                        SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 ->
-                            stringResource(R.string.local_model_firered_name)
-                        SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 ->
-                            stringResource(R.string.local_model_nemotron_name)
-                        else -> model.displayName
-                    }
-                // 副标题说明该模型负责的语种，避免用户下错（多语种不覆盖中英文）
-                val modelSubtitle =
-                    when (model) {
-                        SherpaOnnxModel.X_ASR_ZH_EN_960MS ->
-                            stringResource(R.string.local_model_subtitle_x_asr)
-                        SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 ->
-                            stringResource(R.string.local_model_subtitle_firered)
-                        SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 ->
-                            stringResource(R.string.local_model_subtitle_nemotron)
-                        SherpaOnnxModel.BN_VOSK_2026_02_09 ->
-                            stringResource(R.string.local_model_subtitle_bn)
-                    }
-                val sizeText = "${(model.sizeBytes / 1024 / 1024)} MB"
-                val isBundled =
-                    model == SherpaOnnxModel.X_ASR_ZH_EN_960MS ||
-                        model == SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8
-                ModelRowItem(
-                    title = modelTitle,
-                    size = sizeText,
-                    subtitle = modelSubtitle,
-                    accentStart = accentStart,
-                    accentEnd = accentEnd,
-                    downloaded = isDownloaded,
-                    downloading = isDownloading,
-                    bundled = isBundled,
-                    progress = progress,
-                    onDownload = { settingsViewModel.downloadSherpaOnnxModel(model.modelId) },
-                    onCancel = { settingsViewModel.cancelModelDownload(modelName) },
-                    onDelete = { pendingDelete = PendingDelete(modelName, modelTitle, sizeText) },
-                )
-            }
-
-            // Vosk 系列
-            items(voskLanguages) { lang ->
-                val modelName = ModelCatalog.voskModelName(lang.code)
-                val modelState = allModels.find { it.modelName == modelName }
-                val isDownloaded = modelState.isAvailable()
-                val isDownloading = modelState.isInProgress() || downloadProgressMap.containsKey(modelName)
-                val progress =
-                    downloadProgressMap[modelName]?.fraction ?: modelState?.progress ?: 0f
-
-                // Vosk UI判断日志（SideEffect：每次组合成功后执行）
-                androidx.compose.runtime.SideEffect {
-                    Log.d(TAG_UI, "[UI_VOSK] ${lang.code}: modelName=$modelName")
-                    Log.d(
-                        TAG_UI,
-                        "    allModels中是否存在=${modelState != null}" +
-                            " status=${modelState?.status?.name} progress=${modelState?.progress}" +
-                            " localPath=${modelState?.localPath}" +
-                            " localPath.exists=${modelState?.localPath?.let { File(it).exists() }}",
-                    )
-                    Log.d(TAG_UI, "    计算结果: isDownloaded=$isDownloaded  isDownloading=$isDownloading  progress=$progress")
                 }
 
-                val sizeText = "${(lang.sizeBytes / 1024 / 1024)} MB"
-                ModelRowItem(
-                    title = lang.displayName,
-                    size = sizeText,
-                    accentStart = voskAccentStart(lang.code),
-                    accentEnd = voskAccentEnd(lang.code),
-                    downloaded = isDownloaded,
-                    downloading = isDownloading,
-                    progress = progress,
-                    onDownload = { settingsViewModel.downloadVoskModel(lang.code) },
-                    onCancel = { settingsViewModel.cancelModelDownload(modelName) },
-                    onDelete = { pendingDelete = PendingDelete(modelName, lang.displayName, sizeText) },
-                )
+            // ---------- 三级：语音识别 ----------
+            LocalModelsSection.ASR -> {
+                // 网络提示：多语种模型需访问 HuggingFace
+                Surface(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Dimens.ScreenPaddingH),
+                    shape = RoundedCornerShape(Dimens.CornerMd),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = Dimens.SpaceMd, vertical = Dimens.SpaceSm),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "中英文与多语种模型已直接内置在安装包中：首次启动会在本机自动解压，无需下载、也不需要联网。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = "其余语言模型仍可下载；离开本页或返回设置不会中断，再次进入可查看进度。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(Dimens.SpaceSm))
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(Dimens.SpaceSm),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Dimens.ScreenPaddingH)
+                            .weight(1f),
+                    contentPadding = PaddingValues(bottom = Dimens.SpaceLg),
+                ) {
+                    item(key = "asr_correction") {
+                        // 用本地大模型给识别结果做上下文纠错：属于语音识别的一环，放在这里而不是答题模型页
+                        LocalAsrCorrectionCard(
+                            enabled = localAsrCorrectionEnabled,
+                            modelReady = localRuntimeState !is LocalLlmRuntimeState.Unsupported && selectedInstalled,
+                            runtimeState = localRuntimeState,
+                            onEnabledChange = settingsViewModel::setLocalAsrCorrectionEnabled,
+                        )
+                    }
+
+                    // Sherpa-ONNX 系列模型
+                    items(sherpaOnnxModels) { model ->
+                        val modelName = ModelCatalog.sherpaOnnxModelName(model.modelId)
+                        val modelState = allModels.find { it.modelName == modelName }
+                        val isDownloaded = modelState.isAvailable()
+                        val isDownloading = modelState.isInProgress() || downloadProgressMap.containsKey(modelName)
+                        val progress =
+                            downloadProgressMap[modelName]?.fraction ?: modelState?.progress ?: 0f
+
+                        // 关键UI判断日志（SideEffect：每次组合成功后执行）
+                        androidx.compose.runtime.SideEffect {
+                            Log.d(TAG_UI, "[UI_SHERPA] ${model.modelId.take(30)}...: modelName=$modelName")
+                            Log.d(
+                                TAG_UI,
+                                "    allModels中是否存在=${modelState != null}" +
+                                    " status=${modelState?.status?.name} progress=${modelState?.progress}" +
+                                    " localPath=${modelState?.localPath}" +
+                                    " localPath.exists=${modelState?.localPath?.let { File(it).exists() }}",
+                            )
+                            Log.d(TAG_UI, "    计算结果: isDownloaded=$isDownloaded  isDownloading=$isDownloading  progress=$progress")
+                        }
+
+                        // 每个模型独立配色：X-ASR 青绿、Nemotron NVIDIA绿、BN 橙黄
+                        val (accentStart, accentEnd) =
+                            when (model) {
+                                SherpaOnnxModel.X_ASR_ZH_EN_960MS ->
+                                    Color(0xFF4DD0E1) to Color(0xFF81C784)
+                                SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 ->
+                                    Color(0xFFFF8A65) to Color(0xFFE53935)
+                                SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 ->
+                                    Color(0xFF76B900) to Color(0xFF4CAF50)
+                                SherpaOnnxModel.BN_VOSK_2026_02_09 ->
+                                    Color(0xFFFFB74D) to Color(0xFFFF8A65)
+                            }
+                        // 标题国际化：X-ASR / FireRed / Nemotron 走 strings.xml，BN 用原生孟加拉文
+                        val modelTitle =
+                            when (model) {
+                                SherpaOnnxModel.X_ASR_ZH_EN_960MS ->
+                                    stringResource(R.string.local_model_x_asr_name)
+                                SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 ->
+                                    stringResource(R.string.local_model_firered_name)
+                                SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 ->
+                                    stringResource(R.string.local_model_nemotron_name)
+                                else -> model.displayName
+                            }
+                        // 副标题说明该模型负责的语种，避免用户下错（多语种不覆盖中英文）
+                        val modelSubtitle =
+                            when (model) {
+                                SherpaOnnxModel.X_ASR_ZH_EN_960MS ->
+                                    stringResource(R.string.local_model_subtitle_x_asr)
+                                SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 ->
+                                    stringResource(R.string.local_model_subtitle_firered)
+                                SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 ->
+                                    stringResource(R.string.local_model_subtitle_nemotron)
+                                SherpaOnnxModel.BN_VOSK_2026_02_09 ->
+                                    stringResource(R.string.local_model_subtitle_bn)
+                            }
+                        val sizeText = "${(model.sizeBytes / 1024 / 1024)} MB"
+                        val isBundled =
+                            model == SherpaOnnxModel.X_ASR_ZH_EN_960MS ||
+                                model == SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8
+                        ModelRowItem(
+                            title = modelTitle,
+                            size = sizeText,
+                            subtitle = modelSubtitle,
+                            accentStart = accentStart,
+                            accentEnd = accentEnd,
+                            downloaded = isDownloaded,
+                            downloading = isDownloading,
+                            bundled = isBundled,
+                            progress = progress,
+                            onDownload = { settingsViewModel.downloadSherpaOnnxModel(model.modelId) },
+                            onCancel = { settingsViewModel.cancelModelDownload(modelName) },
+                            onDelete = { pendingDelete = PendingDelete(modelName, modelTitle, sizeText) },
+                        )
+                    }
+
+                    // Vosk 系列
+                    items(voskLanguages) { lang ->
+                        val modelName = ModelCatalog.voskModelName(lang.code)
+                        val modelState = allModels.find { it.modelName == modelName }
+                        val isDownloaded = modelState.isAvailable()
+                        val isDownloading = modelState.isInProgress() || downloadProgressMap.containsKey(modelName)
+                        val progress =
+                            downloadProgressMap[modelName]?.fraction ?: modelState?.progress ?: 0f
+
+                        // Vosk UI判断日志（SideEffect：每次组合成功后执行）
+                        androidx.compose.runtime.SideEffect {
+                            Log.d(TAG_UI, "[UI_VOSK] ${lang.code}: modelName=$modelName")
+                            Log.d(
+                                TAG_UI,
+                                "    allModels中是否存在=${modelState != null}" +
+                                    " status=${modelState?.status?.name} progress=${modelState?.progress}" +
+                                    " localPath=${modelState?.localPath}" +
+                                    " localPath.exists=${modelState?.localPath?.let { File(it).exists() }}",
+                            )
+                            Log.d(TAG_UI, "    计算结果: isDownloaded=$isDownloaded  isDownloading=$isDownloading  progress=$progress")
+                        }
+
+                        val sizeText = "${(lang.sizeBytes / 1024 / 1024)} MB"
+                        ModelRowItem(
+                            title = lang.displayName,
+                            size = sizeText,
+                            accentStart = voskAccentStart(lang.code),
+                            accentEnd = voskAccentEnd(lang.code),
+                            downloaded = isDownloaded,
+                            downloading = isDownloading,
+                            progress = progress,
+                            onDownload = { settingsViewModel.downloadVoskModel(lang.code) },
+                            onCancel = { settingsViewModel.cancelModelDownload(modelName) },
+                            onDelete = { pendingDelete = PendingDelete(modelName, lang.displayName, sizeText) },
+                        )
+                    }
+                }
             }
+
+            // ---------- 三级：知识库 ----------
+            LocalModelsSection.KNOWLEDGE ->
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(Dimens.SpaceSm),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = Dimens.ScreenPaddingH),
+                    contentPadding = PaddingValues(bottom = Dimens.SpaceLg),
+                ) {
+                    item(key = "knowledge") {
+                        LocalKnowledgeSection(
+                            packStates = knowledgePackStates,
+                            stats = knowledgeStats,
+                            importedDocs = importedDocs,
+                            onImport = {
+                                importDocument.launch(arrayOf("text/plain", "text/markdown", "text/x-markdown", "application/octet-stream"))
+                            },
+                            onDeleteImported = settingsViewModel::deleteImportedDocument,
+                            onDownloadPack = settingsViewModel::downloadKnowledgePack,
+                            onCancelPack = settingsViewModel::cancelLocalModel,
+                            onDeletePack = settingsViewModel::deleteKnowledgePack,
+                        )
+                    }
+                }
         }
     }
 
@@ -477,41 +585,14 @@ fun LocalModelsScreen(
     }
 }
 
+/** 二级页：三张分类卡片，每张卡片一句话说明当前状态，点进去才是具体条目。 */
 @Composable
-private fun LocalAiSection(
-    aiBackend: AiBackend,
-    selectedModelId: String,
-    fallbackEnabled: Boolean,
-    fallbackThreshold: Float,
-    asrCorrectionEnabled: Boolean,
-    cloudConfigReady: Boolean,
-    modelStates: Map<String, LocalAssetState>,
-    packStates: Map<String, LocalAssetState>,
-    runtimeState: LocalLlmRuntimeState,
-    stats: KnowledgeBaseStats,
-    importedDocs: List<ImportedDocument>,
-    message: String?,
-    onSelectBackend: (AiBackend) -> Unit,
-    onFallbackEnabledChange: (Boolean) -> Unit,
-    onFallbackThresholdChange: (Float) -> Unit,
-    onAsrCorrectionEnabledChange: (Boolean) -> Unit,
-    onSelectModel: (String) -> Unit,
-    onPrepareModel: (String) -> Unit,
-    onCancelModel: (String) -> Unit,
-    onDeleteModel: (String) -> Unit,
-    onUnloadModel: () -> Unit,
-    onTestModel: () -> Unit,
-    onImport: () -> Unit,
-    onDeleteImported: (String) -> Unit,
-    onDownloadPack: (String) -> Unit,
-    onDeletePack: (String) -> Unit,
+private fun LocalModelsOverview(
+    answerSummary: String,
+    asrSummary: String,
+    knowledgeSummary: String,
+    onOpen: (LocalModelsSection) -> Unit,
 ) {
-    val localSupported = runtimeState !is LocalLlmRuntimeState.Unsupported
-    val selectedModel = LocalLlmModel.fromId(selectedModelId)
-    val selectedInstalled = modelStates[selectedModelId]?.installed == true
-    var selectedPackCategory by remember { mutableStateOf<KnowledgeCategory?>(null) }
-    val packsByCategory = remember { KnowledgePack.entries.groupBy { it.category } }
-    val installedPackCount = KnowledgePack.entries.count { packStates[it.id]?.installed == true }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             "本地 AI · 离线答题",
@@ -520,7 +601,124 @@ private fun LocalAiSection(
             color = MaterialTheme.colorScheme.onBackground,
         )
         Text(
-            "模型和基础知识库都在手机里跑。选择「本地模型」后，课堂答题不联网、不产生 API 费用；总结/翻译仍走云端。",
+            "模型和知识库都存在手机里。按下面三类分别管理：答题模型决定课堂答题用哪个本地大模型，语音识别决定离线转写用哪个语种，知识库决定答题时能检索哪些资料。离开页面不会中断下载。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 18.sp,
+        )
+        CategoryCard(
+            title = LocalModelsSection.ANSWER.title,
+            subtitle = answerSummary,
+            icon = Icons.Filled.Psychology,
+            accentStart = Color(0xFF4DD0E1),
+            accentEnd = Color(0xFF0E93A6),
+        ) { onOpen(LocalModelsSection.ANSWER) }
+        CategoryCard(
+            title = LocalModelsSection.ASR.title,
+            subtitle = asrSummary,
+            icon = Icons.Filled.Mic,
+            accentStart = Color(0xFFFF8A65),
+            accentEnd = Color(0xFFE53935),
+        ) { onOpen(LocalModelsSection.ASR) }
+        CategoryCard(
+            title = LocalModelsSection.KNOWLEDGE.title,
+            subtitle = knowledgeSummary,
+            icon = Icons.Filled.Book,
+            accentStart = Color(0xFF9CCC65),
+            accentEnd = Color(0xFF4CAF50),
+        ) { onOpen(LocalModelsSection.KNOWLEDGE) }
+    }
+}
+
+/** 分类入口卡片：渐变圆底图标 + 标题 + 一行状态 + 右侧箭头，整卡可点。 */
+@Composable
+private fun CategoryCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accentStart: Color,
+    accentEnd: Color,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(Dimens.CornerLg),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(accentStart, accentEnd))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 17.sp,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            )
+        }
+    }
+}
+
+/** 三级页：答题模型。AI 来源切换、云端兜底、运行时状态、全部本地大模型。 */
+@Composable
+private fun LocalAnswerSection(
+    aiBackend: AiBackend,
+    selectedModelId: String,
+    fallbackEnabled: Boolean,
+    fallbackThreshold: Float,
+    cloudConfigReady: Boolean,
+    modelStates: Map<String, LocalAssetState>,
+    runtimeState: LocalLlmRuntimeState,
+    message: String?,
+    onSelectBackend: (AiBackend) -> Unit,
+    onFallbackEnabledChange: (Boolean) -> Unit,
+    onFallbackThresholdChange: (Float) -> Unit,
+    onSelectModel: (String) -> Unit,
+    onPrepareModel: (String) -> Unit,
+    onCancelModel: (String) -> Unit,
+    onDeleteModel: (String) -> Unit,
+    onUnloadModel: () -> Unit,
+    onTestModel: () -> Unit,
+) {
+    val localSupported = runtimeState !is LocalLlmRuntimeState.Unsupported
+    val selectedModel = LocalLlmModel.fromId(selectedModelId)
+    val selectedInstalled = modelStates[selectedModelId]?.installed == true
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            "选择「本地模型」后，课堂答题不联网、不产生 API 费用；总结/翻译仍走云端。本地模型答不准时可自动回退到云端。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             lineHeight = 18.sp,
@@ -539,12 +737,6 @@ private fun LocalAiSection(
                     selected = aiBackend,
                     localSupported = localSupported,
                     onSelect = onSelectBackend,
-                )
-                LocalAsrCorrectionCard(
-                    enabled = asrCorrectionEnabled,
-                    modelReady = localSupported && selectedInstalled,
-                    runtimeState = runtimeState,
-                    onEnabledChange = onAsrCorrectionEnabledChange,
                 )
                 LocalFallbackCard(
                     enabled = fallbackEnabled,
@@ -619,6 +811,32 @@ private fun LocalAiSection(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
         )
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+/** 三级页：知识库。基础库 + 导入讲义 + 按学科筛选的扩展知识包。 */
+@Composable
+private fun LocalKnowledgeSection(
+    packStates: Map<String, LocalAssetState>,
+    stats: KnowledgeBaseStats,
+    importedDocs: List<ImportedDocument>,
+    onImport: () -> Unit,
+    onDeleteImported: (String) -> Unit,
+    onDownloadPack: (String) -> Unit,
+    onCancelPack: (String) -> Unit,
+    onDeletePack: (String) -> Unit,
+) {
+    var selectedPackCategory by remember { mutableStateOf<KnowledgeCategory?>(null) }
+    val packsByCategory = remember { KnowledgePack.entries.groupBy { it.category } }
+    val installedPackCount = KnowledgePack.entries.count { packStates[it.id]?.installed == true }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            "基础知识库随安装包提供，不用下载；自己的讲义可以直接导入为纯文本。启用后的资料会自动加入答题检索。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 18.sp,
+        )
 
         BasicKnowledgeCard(
             stats = stats,
@@ -676,7 +894,7 @@ private fun LocalAiSection(
                     pack = pack,
                     state = state,
                     onDownload = { onDownloadPack(pack.id) },
-                    onCancel = { onCancelModel(pack.id) },
+                    onCancel = { onCancelPack(pack.id) },
                     onDelete = { onDeletePack(pack.id) },
                 )
             }
@@ -729,7 +947,7 @@ private fun LocalAsrCorrectionCard(
                     color = MaterialTheme.colorScheme.error,
                 )
                 !modelReady -> Text(
-                    "先在下方启用所选模型，并点上方「测试」加载模型。",
+                    "先到「答题模型」页启用一个本地模型，并点那里的「测试」加载。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 )
@@ -739,7 +957,7 @@ private fun LocalAsrCorrectionCard(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 else -> Text(
-                    "模型已启用但还没加载；点上方「测试」加载后生效。",
+                    "模型已启用但还没加载；到「答题模型」页点「测试」加载后生效。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

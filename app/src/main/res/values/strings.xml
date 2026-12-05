@@ -2,9 +2,10 @@
     <string name="app_name">课堂回声</string>
     <string name="app_tagline">实时字幕 · 课堂答题 · 课后总结</string>
 
-    <!-- 底部导航（助手页改由首页右上角进入，不再是 Tab） -->
+    <!-- 底部导航（液态玻璃三 Tab：课堂 / 对话 / 设置） -->
     <string name="tab_subtitle">课堂</string>
     <string name="tab_assistant">助手</string>
+    <string name="tab_chat">对话</string>
     <string name="tab_settings">设置</string>
 
     <!-- 字幕主屏 - 悬浮开关 -->

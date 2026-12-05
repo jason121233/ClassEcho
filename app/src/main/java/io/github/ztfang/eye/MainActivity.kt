@@ -26,13 +26,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -77,8 +81,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -127,8 +129,10 @@ import io.github.ztfang.eye.ui.components.AssistantTopBar
 import io.github.ztfang.eye.ui.components.ChatBubble
 import io.github.ztfang.eye.ui.components.EngineAccent
 import io.github.ztfang.eye.ui.components.EngineCard
+import io.github.ztfang.eye.ui.components.GlassTab
 import io.github.ztfang.eye.ui.components.GradientBackground
 import io.github.ztfang.eye.ui.components.LanguageSwitcher
+import io.github.ztfang.eye.ui.components.LiquidGlassNavBar
 import io.github.ztfang.eye.ui.components.MessageInputBar
 import io.github.ztfang.eye.ui.components.OverlayToggleCard
 import io.github.ztfang.eye.ui.components.SettingsCard
@@ -141,6 +145,7 @@ import io.github.ztfang.eye.ui.session.LiveClassScreen
 import io.github.ztfang.eye.ui.session.SessionDetailScreen
 import io.github.ztfang.eye.ui.session.NewCourseScreen
 import io.github.ztfang.eye.ui.screens.LocalModelsScreen
+import io.github.ztfang.eye.ui.screens.LocalModelsSection
 import io.github.ztfang.eye.ui.screens.CloudAsrSettingsScreen
 import io.github.ztfang.eye.ui.screens.OnboardingScreen
 import io.github.ztfang.eye.ui.screens.PersonalizationScreen
@@ -279,7 +284,7 @@ sealed class Screen(
 ) {
     object Subtitle : Screen("subtitle", R.string.tab_subtitle, Icons.Filled.Home) // 首页
 
-    object Assistant : Screen("assistant", R.string.tab_assistant, Icons.Filled.Star) // AI助手屏（首页右上角进入）
+    object Assistant : Screen("assistant", R.string.tab_chat, Icons.AutoMirrored.Filled.Chat) // 对话（底部 Tab）
 
     object Settings : Screen("settings", R.string.tab_settings, Icons.Filled.Settings) // 设置屏
 
@@ -304,6 +309,7 @@ sealed class Screen(
  * @param onRouteConsumed 深链已消费回调
  * @param subtitleManager 字幕管理 ViewModel，用于控制悬浮字幕状态
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EyeOpenerApp(
     pendingRoute: State<String?>? = null,
@@ -386,20 +392,44 @@ fun EyeOpenerApp(
     }
 
     // Scaffold 提供应用基本结构，包含底部导航栏
-    // 只在两个一级 Tab 上显示底部栏：详情页、开始上课页这类「任务页」不该被 Tab 栏压住。
-    // 助手页不再是 Tab（和课堂里的答题/翻译重叠），改由首页右上角进入，因此也不显示底部栏。
+    // 只在三个一级 Tab 上显示底部栏：详情页、开始上课页这类「任务页」不该被 Tab 栏压住。
+    // 键盘弹出时整条栏隐藏（iOS 的做法）：聊天时它只会占掉输入框上方的空间。
     val scaffoldEntry by navController.currentBackStackEntryAsState()
     val scaffoldRoute = scaffoldEntry?.destination?.route
-    val topLevelRoutes = remember { setOf(Screen.Subtitle.route, Screen.Settings.route) }
+    val topLevelRoutes = remember { setOf(Screen.Subtitle.route, Screen.Assistant.route, Screen.Settings.route) }
     var hiddenByPage by remember { mutableStateOf(false) }
+    val glassTabs =
+        remember {
+            listOf(
+                GlassTab(Screen.Subtitle.route, R.string.tab_subtitle, Icons.Filled.Home),
+                GlassTab(Screen.Assistant.route, R.string.tab_chat, Icons.AutoMirrored.Filled.Chat),
+                GlassTab(Screen.Settings.route, R.string.tab_settings, Icons.Filled.Settings),
+            )
+        }
     Scaffold(
         bottomBar = {
-            if (!hiddenByPage && scaffoldRoute in topLevelRoutes) {
-                Column(
-                    modifier = Modifier.imePadding(),
-                ) {
-                    BottomNavigationBar(navController = navController)
-                }
+            if (!hiddenByPage && scaffoldRoute in topLevelRoutes && !WindowInsets.isImeVisible) {
+                LiquidGlassNavBar(
+                    tabs = glassTabs,
+                    currentRoute = scaffoldRoute,
+                    onSelect = { tab ->
+                        if (scaffoldRoute != tab.route) {
+                            navController.navigate(tab.route) {
+                                popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        } else if (tab.route == Screen.Subtitle.route) {
+                            // 已在首页时再点「课堂」：把首页列表滚回顶部（主流 App 的“再点一次回顶”）
+                            val entry = navController.currentBackStackEntry
+                            if (entry != null) {
+                                val next = (entry.savedStateHandle.get<Long>(SCROLL_TO_TOP_KEY) ?: 0L) + 1L
+                                entry.savedStateHandle[SCROLL_TO_TOP_KEY] = next
+                            }
+                        }
+                    },
+                    modifier = Modifier.navigationBarsPadding(),
+                )
             }
         },
         containerColor = Color.Transparent,
@@ -418,16 +448,15 @@ fun EyeOpenerApp(
                     onNavigateToApi = { navController.navigate(Screen.ApiSettings.route) },
                     onNavigateToCloud = { navController.navigate(Screen.CloudTranslation.route) },
                     onNavigateToCloudAsr = { navController.navigate(Screen.CloudAsr.route) },
-                    onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
                     onOpenSession = { id -> navController.navigate("session_detail/$id") },
-                    onOpenAssistant = { navController.navigate(Screen.Assistant.route) },
                     onFullScreenChanged = { hiddenByPage = it },
-                    // 再点一次「课堂」Tab 的回顶信号（BottomNavigationBar 写入，这里读出）
+                    // 再点一次「课堂」Tab 的回顶信号（LiquidGlassNavBar 写入，这里读出）
                     scrollToTop = entry.savedStateHandle.getStateFlow(SCROLL_TO_TOP_KEY, 0L),
                 )
             }
             composable(Screen.Assistant.route) {
-                AssistantScreen(onBack = { navController.popBackStack() })
+                // 现在是一级 Tab，不再需要返回箭头
+                AssistantScreen()
             }
             // 「课堂」列表并入首页（同一个 Tab 内展示全部课程），不再单独占一个底部 Tab。
             composable("session_detail/{sessionId}") { entry ->
@@ -481,9 +510,21 @@ fun EyeOpenerApp(
                     onClearTranslationDiagnostics = { subtitleManager.clearTranslationModelDiagnostics() },
                 )
             }
-            // 设置子页面，通过 popBackStack 返回上一级
+            // 设置子页面，通过 popBackStack 返回上一级。
+            // 本地模型是三级结构：设置页（一级）→ 本地模型分类总览（二级）→ 答题模型 / 语音识别 / 知识库（三级）。
             composable(Screen.LocalModels.route) {
-                LocalModelsScreen(onBack = { navController.popBackStack() })
+                LocalModelsScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenSection = { section -> navController.navigate(section.route) },
+                )
+            }
+            LocalModelsSection.entries.forEach { section ->
+                composable(section.route) {
+                    LocalModelsScreen(
+                        onBack = { navController.popBackStack() },
+                        section = section,
+                    )
+                }
             }
             composable(Screen.ApiSettings.route) {
                 ApiSettingsScreen(
@@ -513,59 +554,8 @@ fun EyeOpenerApp(
     }
 }
 
-/**
- * 底部导航栏组件，管理两个主 Tab（课堂、设置）的切换
- * @param navController 导航控制器，用于执行页面跳转
- */
-
 /** 首页 SavedStateHandle 里“再点一次课堂 Tab 回到顶部”的计数键。 */
 private const val SCROLL_TO_TOP_KEY = "scroll_to_top"
-
-@Composable
-fun BottomNavigationBar(navController: NavController) {
-    // 底部只留两个真正互不重叠的一级入口：课堂（含全部记录与开始上课）/ 设置。
-    // 助手页和课堂里的“答题 / 翻译”高度重叠，不再占一个 Tab，改从首页右上角进入。
-    val items = listOf(Screen.Subtitle, Screen.Settings)
-    // 获取当前导航栈顶条目，用于判断当前选中的页面
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
-
-    NavigationBar(containerColor = Color.Transparent) {
-        items.forEach { screen ->
-            val selected = currentRoute == screen.route
-            NavigationBarItem(
-                icon = {
-                    Icon(
-                        screen.icon,
-                        contentDescription = stringResource(screen.title),
-                        modifier = Modifier.size(Dimens.SpaceLg),
-                    )
-                },
-                label = { Text(stringResource(screen.title)) },
-                selected = selected,
-                onClick = {
-                    if (currentRoute != screen.route) {
-                        // 导航到目标页面，配置动画和状态恢复
-                        navController.navigate(screen.route) {
-                            // 返回栈顶，保持导航栈简洁
-                            popUpTo(navController.graph.startDestinationId) { saveState = true }
-                            // 防止重复创建相同页面实例
-                            launchSingleTop = true
-                            // 恢复之前保存的页面状态
-                            restoreState = true
-                        }
-                    } else if (screen.route == Screen.Subtitle.route) {
-                        // 已经在首页时再点「课堂」：以前什么都不发生，用户会以为 Tab 失效。
-                        // 现在把首页列表滚回顶部（和主流 App 的“再点一次回顶”一致）。
-                        val entry = navBackStackEntry ?: return@NavigationBarItem
-                        val next = (entry.savedStateHandle.get<Long>(SCROLL_TO_TOP_KEY) ?: 0L) + 1L
-                        entry.savedStateHandle[SCROLL_TO_TOP_KEY] = next
-                    }
-                },
-            )
-        }
-    }
-}
 
 // ============================== 字幕主屏 ==============================
 
@@ -927,9 +917,7 @@ fun SubtitleScreen(
     onNavigateToApi: () -> Unit = {},
     onNavigateToCloud: () -> Unit = {},
     onNavigateToCloudAsr: () -> Unit = {},
-    onNavigateToSettings: () -> Unit = {},
     onOpenSession: (Long) -> Unit = {},
-    onOpenAssistant: () -> Unit = {},
     // 开始上课页是「整页任务」，需要把底部 Tab 栏藏起来，避免表单被 Tab 栏压住。
     onFullScreenChanged: (Boolean) -> Unit = {},
     // 再点一次「课堂」Tab 时递增，首页列表随之滚回顶部；null 表示不需要这个行为。
@@ -1343,61 +1331,26 @@ fun SubtitleScreen(
         verticalArrangement = Arrangement.spacedBy(Dimens.SectionGap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 顶部栏：标题 + AI 助手入口 + 设置。
-        // 右上角原来是「+ 新建课程」，和下方大卡「开始一节课」是同一件事，留一个即可；
-        // 这个位置改为 AI 助手（它不再占底部 Tab），设置保留给从列表深处一键回到设置页。
-            item {
-            Row(
+        // 顶部栏：只留标题。右上角原来挂了「AI 助手」「设置」两个圆形入口，
+        // 现在两者都搬进了底部液态玻璃栏（对话 / 设置），首页右上角不再放任何东西。
+        item {
+            Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = Dimens.ScreenPaddingH),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "课堂回声",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "今天这节课，想怎么记？",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Box(
-                    modifier =
-                        Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .clickable(onClick = onOpenAssistant),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = "AI 助手",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier =
-                        Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.75f))
-                            .clickable { onNavigateToSettings() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = "设置",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = "课堂回声",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                    text = "今天这节课，想怎么记？",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

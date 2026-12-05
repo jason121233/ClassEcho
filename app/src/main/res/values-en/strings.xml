@@ -5,6 +5,7 @@
     <!-- Bottom Navigation (Assistant moved to the home header action) -->
     <string name="tab_subtitle">Home</string>
     <string name="tab_assistant">Assistant</string>
+    <string name="tab_chat">Chat</string>
     <string name="tab_settings">Settings</string>
 
     <!-- Subtitle Screen - Overlay Toggle -->
