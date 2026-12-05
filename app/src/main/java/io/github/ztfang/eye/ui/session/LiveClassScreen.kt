@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,8 +29,13 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -47,10 +54,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,8 +70,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import io.github.ztfang.eye.ClassroomAudioService
 import io.github.ztfang.eye.domain.model.PostSessionTasks
 import io.github.ztfang.eye.domain.model.QaResult
+import io.github.ztfang.eye.domain.model.QaSource
 import io.github.ztfang.eye.domain.model.SubtitleType
-import io.github.ztfang.eye.session.ClassroomSessionManager
+import io.github.ztfang.eye.domain.model.SummaryBackend
+import io.github.ztfang.eye.domain.usecase.qa.QuestionRuleFilter
+import io.github.ztfang.eye.session.ClassroomSessionManager.LocalModelReadiness
 import io.github.ztfang.eye.viewmodel.SubtitleManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,15 +109,24 @@ fun LiveClassScreen(
     val paused by session.isPaused.collectAsState()
     val answerHistory by session.answerHistory.collectAsState()
     val detectedQuestion by session.detectedQuestion.collectAsState()
+    val autoAnswer by session.autoAnswer.collectAsState()
     val qaThinking by session.qaThinking.collectAsState()
     val subtitleState by subtitleManager.subtitleState.collectAsState()
     val runtimeError by subtitleManager.runtimeError.collectAsState()
     val progress by session.progress.collectAsState()
+    // 本地模型的真实状态：弹窗里“本地总结”旁边要如实写“已就绪 / 正在释放 / 首次需释放”
+    val localModel by session.localModelStatus.collectAsState()
 
     var showEndDialog by remember { mutableStateOf(false) }
+    var summaryChoice by remember { mutableStateOf<SummaryBackend?>(null) }
     var finishing by remember { mutableStateOf(false) }
     var finishError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    // 用户在弹窗里选了“本地总结”就立刻开始释放模型（若尚未释放），不等到结束之后
+    LaunchedEffect(showEndDialog, summaryChoice) {
+        if (showEndDialog && summaryChoice == SummaryBackend.LOCAL) session.prepareLocalModelNow()
+    }
 
     LaunchedEffect(Unit) {
         session.events.collect { event ->
@@ -118,6 +139,16 @@ fun LiveClassScreen(
         }
     }
 
+    // 收尾看门狗：Manager 的 Finished 事件理论上必达，但进程被系统冻结、DB 卡死等
+    // 情况下页面不能永远停在“正在结束”遮罩里（返回键此时也是禁用的）。
+    LaunchedEffect(finishing) {
+        if (!finishing) return@LaunchedEffect
+        delay(120_000L)
+        if (finishing && finishError == null) {
+            finishError = "收尾超过 2 分钟仍未完成。文字通常已保存，可返回课程列表查看。"
+        }
+    }
+
     val view = LocalView.current
     DisposableEffect(Unit) {
         view.keepScreenOn = true
@@ -126,7 +157,13 @@ fun LiveClassScreen(
 
     // 课堂进行中：系统返回键不直接退出，先走“结束课堂”确认。
     BackHandler {
-        if (!finishing) showEndDialog = true
+        if (!finishing) {
+            summaryChoice = null
+            showEndDialog = true
+        } else if (finishError != null) {
+            // 收尾已经明确失败/超时：允许退出，不要把用户锁在遮罩里。
+            onFinished(null)
+        }
     }
 
     val elapsed by produceState(initialValue = 0L, paused, finishing) {
@@ -138,13 +175,16 @@ fun LiveClassScreen(
 
     val lines = subtitleState.lines
     val listState = rememberLazyListState()
+    // 只有用户已经在底部时才自动跟随。旧实现每来一个 partial 就 animateScrollToItem，
+    // 用户往上翻历史字幕会被立刻拽回底部，长课堂里根本没法回看。
     LaunchedEffect(lines.size, lines.lastOrNull()?.sourceText) {
-        if (lines.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(lines.lastIndex) }
-        }
+        if (lines.isEmpty()) return@LaunchedEffect
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        val nearBottom = lastVisible < 0 || lastVisible >= lines.lastIndex - 1
+        if (nearBottom) runCatching { listState.scrollToItem(lines.lastIndex) }
     }
 
-    fun finishClass() {
+    fun finishClass(summaryBackend: SummaryBackend?) {
         if (finishing) return
         if (!session.isActive()) {
             onFinished(null)
@@ -153,12 +193,23 @@ fun LiveClassScreen(
         finishing = true
         finishError = null
         session.pauseSession()
-        subtitleManager.stopAudioProcessing(clearSubtitle = false)
-        ClassroomAudioService.stop(context)
-        // 没配大模型、或本节课没开识别时不去生成总结：
-        // 以前无条件 generateSummary=true，没配 Key 的用户每次下课都会等一轮 401 再报“总结失败”。
-        val generateSummary = session.config.value.transcribe && subtitleManager.isLlmConfigReady.value
-        session.finishAsync(PostSessionTasks(generateSummary = generateSummary))
+        // 先等“最后一句话收口”真正完成，再让 finishSession 去快照文本；
+        // 旧实现两个动作并发，末尾半句常常丢在详情页之外。
+        scope.launch {
+            // 顺序：先把末尾半句收成一行 → 等本地校对落库 → 再断开音频
+            runCatching { subtitleManager.commitPendingSentence() }
+            runCatching { subtitleManager.awaitPendingCorrections() }
+            runCatching { subtitleManager.stopAudioProcessingAndWait(clearSubtitle = false) }
+            ClassroomAudioService.stop(context)
+            // 是否总结、用本地还是云端，都由结束弹窗里的显式选择决定；
+            // 不再根据“有没有配 Key”偷偷替用户生成云端总结。
+            session.finishAsync(
+                PostSessionTasks(
+                    generateSummary = summaryBackend != null,
+                    summaryBackend = summaryBackend ?: SummaryBackend.CLOUD,
+                ),
+            )
+        }
     }
 
     Box(
@@ -169,12 +220,15 @@ fun LiveClassScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // ===== 上 3/5：实时转录 =====
+            // ===== 实时转录 =====
+            // 显示层开关（显示原文/译文/答案）以前只被旧悬浮窗读取，全屏课堂完全无视，
+            // 于是“关掉显示原文”这节课照样满屏原文 —— 开关形同虚设。
+            val showTranscript = config.showOriginal || config.showTranslation
             Box(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .weight(3f)
+                        .weight(if (config.showAnswer) 3f else 1f)
                         .background(
                             Brush.verticalGradient(
                                 listOf(Color(0xFF101722), Night, Night),
@@ -186,6 +240,8 @@ fun LiveClassScreen(
                     listState = listState,
                     paused = paused,
                     transcribe = config.transcribe,
+                    showOriginal = config.showOriginal,
+                    showTranslation = config.showTranslation,
                     runtimeError = runtimeError,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -194,7 +250,10 @@ fun LiveClassScreen(
                     elapsedMs = elapsed,
                     paused = paused,
                     finishing = finishing,
-                    onEnd = { showEndDialog = true },
+                    onEnd = {
+                        summaryChoice = null
+                        showEndDialog = true
+                    },
                     onTogglePause = {
                         if (finishing) return@LiveHeader
                         if (paused) {
@@ -212,32 +271,40 @@ fun LiveClassScreen(
                 )
             }
 
-            // ===== 明确分隔线 =====
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color.Transparent, Accent.copy(alpha = 0.65f), Color.Transparent),
+            if (config.showAnswer) {
+                // ===== 明确分隔线 =====
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, Accent.copy(alpha = 0.65f), Color.Transparent),
+                                ),
                             ),
-                        ),
-            )
+                )
 
-            // ===== 下 2/5：上一个问题与答案 =====
-            AnswerPane(
-                history = answerHistory,
-                detectedQuestion = detectedQuestion,
-                thinking = qaThinking,
-                liveQa = config.liveQa,
-                paused = paused,
-                notice = notice,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(2f),
-            )
+                // ===== 下 2/5：上一个问题与答案（没有提问时收成一条提示） =====
+                val answerIdle =
+                    answerHistory.isEmpty() && detectedQuestion == null && !qaThinking && notice == null
+                AnswerPane(
+                    history = answerHistory,
+                    detectedQuestion = detectedQuestion,
+                    thinking = qaThinking,
+                    liveQa = config.liveQa,
+                    autoAnswer = autoAnswer,
+                    paused = paused,
+                    notice = notice,
+                    onAutoAnswerChange = session::setAutoAnswer,
+                    onAnswerNow = session::answerLatestQuestion,
+                    compact = answerIdle,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(if (answerIdle) 0.55f else 2f),
+                )
+            }
         }
 
         if (finishing) {
@@ -258,15 +325,65 @@ fun LiveClassScreen(
             titleContentColor = Ink,
             textContentColor = InkMuted,
             title = { Text("结束这个课堂？", fontWeight = FontWeight.SemiBold) },
-            text = { Text("结束后会停止录音与识别，保存本节课的文字，并自动生成课程总结。") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("已录 ${formatClock(elapsed)}，${lines.size} 句字幕。结束后会停止录音与识别并保存文字；总结用哪种方式，由你现在选择：")
+                    val localLine =
+                        when (localModel.readiness) {
+                            LocalModelReadiness.READY ->
+                                "离线运行，不上传、不计费；内置 ${localModel.effectiveModel.shortName} 已就绪。"
+                            LocalModelReadiness.PREPARING ->
+                                "离线运行，不上传、不计费；正在释放内置 ${localModel.effectiveModel.shortName}（${(localModel.progress * 100).toInt()}%），结束后会等它就绪再总结。"
+                            LocalModelReadiness.NEEDS_PREPARE ->
+                                "离线运行，不上传、不计费；首次使用会先从安装包释放内置 ${localModel.effectiveModel.shortName}（约 ${localModel.effectiveModel.sizeMb}MB，数十秒）。"
+                            LocalModelReadiness.UNAVAILABLE ->
+                                "当前设备没有可用的本地模型，请改用云端总结。"
+                        }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SummaryChoiceChip(
+                            label = "不生成",
+                            selected = summaryChoice == null,
+                            onClick = { summaryChoice = null },
+                        )
+                        SummaryChoiceChip(
+                            label = "本地总结",
+                            selected = summaryChoice == SummaryBackend.LOCAL,
+                            onClick = { summaryChoice = SummaryBackend.LOCAL },
+                        )
+                        SummaryChoiceChip(
+                            label = "云端总结",
+                            selected = summaryChoice == SummaryBackend.CLOUD,
+                            onClick = { summaryChoice = SummaryBackend.CLOUD },
+                        )
+                    }
+                    if (summaryChoice == SummaryBackend.LOCAL &&
+                        localModel.readiness == LocalModelReadiness.PREPARING
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { localModel.progress.coerceIn(0.02f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Text(
+                        when (summaryChoice) {
+                            null -> "只保存文字，不生成总结，不产生 API 费用。"
+                            SummaryBackend.LOCAL -> localLine
+                            SummaryBackend.CLOUD -> "调用已配置的云端大模型，速度快；按 token 计费，需要 API Key。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkMuted,
+                    )
+                }
+            },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         showEndDialog = false
-                        finishClass()
+                        finishClass(summaryChoice)
                     },
+                    colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = Night),
                 ) {
-                    Text("结束课堂", color = Danger, fontWeight = FontWeight.SemiBold)
+                    Text("结束课堂", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -276,6 +393,39 @@ fun LiveClassScreen(
             },
         )
     }
+}
+
+@Composable
+private fun SummaryChoiceChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = {
+            Text(
+                label,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        },
+        colors =
+            FilterChipDefaults.filterChipColors(
+                containerColor = Night,
+                labelColor = InkMuted,
+                selectedContainerColor = Accent,
+                selectedLabelColor = Night,
+            ),
+        border =
+            FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selected,
+                borderColor = NightLine,
+                selectedBorderColor = Accent,
+            ),
+    )
 }
 
 @Composable
@@ -390,6 +540,8 @@ private fun TranscriptPane(
     listState: androidx.compose.foundation.lazy.LazyListState,
     paused: Boolean,
     transcribe: Boolean,
+    showOriginal: Boolean,
+    showTranslation: Boolean,
     runtimeError: String?,
     modifier: Modifier = Modifier,
 ) {
@@ -398,6 +550,15 @@ private fun TranscriptPane(
             icon = Icons.Filled.GraphicEq,
             title = "本课只录音，不转写",
             subtitle = "需要实时文字时，新建课程时打开「实时转录」。",
+            modifier = modifier,
+        )
+        return
+    }
+    if (!showOriginal && !showTranslation) {
+        EmptyPane(
+            icon = Icons.Filled.VisibilityOff,
+            title = "字幕已隐藏",
+            subtitle = "按这节课的设置，原文与译文都不显示；录音、转录和保存仍在正常进行。",
             modifier = modifier,
         )
         return
@@ -440,20 +601,26 @@ private fun TranscriptPane(
             val isLast = index == lines.lastIndex
             val partial = line.subtitleType == SubtitleType.PARTIAL
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = if (partial) "${line.sourceText}…" else line.sourceText,
-                    color = if (partial) Ink.copy(alpha = 0.58f) else Ink.copy(alpha = if (isLast) 1f else 0.82f),
-                    fontSize = if (isLast) 21.sp else 18.sp,
-                    lineHeight = if (isLast) 31.sp else 27.sp,
-                    fontWeight = if (isLast) FontWeight.Medium else FontWeight.Normal,
-                )
-                if (line.translatedText.isNotBlank()) {
-                    Spacer(Modifier.height(5.dp))
+                if (showOriginal) {
                     Text(
-                        text = line.translatedText,
+                        text = if (partial) "${line.sourceText}…" else line.sourceText,
+                        color = if (partial) Ink.copy(alpha = 0.58f) else Ink.copy(alpha = if (isLast) 1f else 0.82f),
+                        fontSize = if (isLast) 21.sp else 18.sp,
+                        lineHeight = if (isLast) 31.sp else 27.sp,
+                        fontWeight = if (isLast) FontWeight.Medium else FontWeight.Normal,
+                    )
+                }
+                // 译文和原文一样时不再重复显示一行：源语言=目标语言（或引擎原样返回）时，
+                // 旧版会在每句下面再印一遍几乎相同的句子，看着像识别重复。
+                val translated = line.translatedText.trim()
+                val duplicateOfSource = translated.isNotEmpty() && translated == line.sourceText.trim()
+                if (showTranslation && translated.isNotEmpty() && !duplicateOfSource) {
+                    if (showOriginal) Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = translated,
                         color = AccentBlue.copy(alpha = if (partial) 0.55f else 0.92f),
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
+                        fontSize = if (showOriginal) 15.sp else 18.sp,
+                        lineHeight = if (showOriginal) 22.sp else 27.sp,
                     )
                 }
                 if (isLast) {
@@ -511,10 +678,30 @@ private fun AnswerPane(
     detectedQuestion: String?,
     thinking: Boolean,
     liveQa: Boolean,
+    autoAnswer: Boolean,
     paused: Boolean,
     notice: String?,
+    onAutoAnswerChange: (Boolean) -> Unit,
+    onAnswerNow: () -> Unit,
+    // 还没有任何提问时收起为一条提示，把屏幕让给字幕；
+    // 旧版无论有没有内容都固定占屏幕下方 2/5，上半节课全是空白。
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val detected = detectedQuestion?.trim().orEmpty()
+    val pendingQuestion =
+        detected.takeIf { q ->
+            q.isNotEmpty() &&
+                history.firstOrNull()?.let {
+                    QuestionRuleFilter.similar(
+                        QuestionRuleFilter.normalize(it.question),
+                        QuestionRuleFilter.normalize(q),
+                    )
+                } != true
+        }
+    val currentAnswered = detected.isNotEmpty() && pendingQuestion == null
+    val canAnswer = liveQa && !autoAnswer && !paused && !thinking && pendingQuestion != null
+
     Column(
         modifier =
             modifier
@@ -534,30 +721,49 @@ private fun AnswerPane(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (history.isEmpty()) "上一个问题" else "问答记录 · ${history.size}",
+                text = if (history.isEmpty()) "问答记录" else "问答记录 · ${history.size}",
                 color = Accent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 1.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            if (thinking) {
-                Spacer(Modifier.width(10.dp))
+            if (thinking && !paused) {
+                Spacer(Modifier.width(8.dp))
                 CircularProgressIndicator(
                     modifier = Modifier.size(12.dp),
                     color = Accent,
                     strokeWidth = 1.6.dp,
                 )
-                Spacer(Modifier.width(6.dp))
-                Text("正在生成答案", color = InkMuted, fontSize = 11.sp)
             }
-            if (history.size > 1) {
-                Spacer(Modifier.weight(1f))
-                Text("上下滑动", color = InkMuted.copy(alpha = 0.7f), fontSize = 10.sp)
+            Spacer(Modifier.width(8.dp))
+            if (liveQa) {
+                AnswerModeSwitch(auto = autoAnswer, onChange = onAutoAnswerChange)
             }
         }
         Spacer(Modifier.height(12.dp))
 
         when {
+            compact && liveQa ->
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.QuestionAnswer,
+                        contentDescription = null,
+                        tint = InkMuted.copy(alpha = 0.6f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "等待老师提问，答案会自动出现在这里",
+                        color = InkMuted,
+                        fontSize = 13.sp,
+                    )
+                }
             !liveQa ->
                 CenterHint(
                     title = "本课未开启课堂答题",
@@ -570,13 +776,16 @@ private fun AnswerPane(
                     thinking = thinking,
                     paused = paused,
                     notice = notice,
+                    pendingQuestion = pendingQuestion,
+                    manual = !autoAnswer,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
-            !detectedQuestion.isNullOrBlank() ->
+            pendingQuestion != null ->
                 DetectedQuestionPane(
-                    question = detectedQuestion,
+                    question = pendingQuestion,
                     thinking = thinking,
                     liveQa = liveQa,
+                    autoAnswer = autoAnswer,
                     paused = paused,
                     notice = notice,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -590,10 +799,105 @@ private fun AnswerPane(
             else ->
                 CenterHint(
                     title = "等待老师提问",
-                    subtitle = notice ?: "听到问题后，答案会按顺序保存在这里，可上下滑动回看。",
+                    subtitle =
+                        notice
+                            ?: if (autoAnswer) {
+                                "听到问题后，答案会按顺序保存在这里，可上下滑动回看。"
+                            } else {
+                                "手动模式：识别到问题后，点下方按钮才会请求 AI 答案。"
+                            },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
         }
+
+        if (liveQa && !autoAnswer) {
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onAnswerNow,
+                enabled = canAnswer,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = Accent,
+                        contentColor = Night,
+                        disabledContainerColor = NightLine,
+                        disabledContentColor = InkMuted,
+                    ),
+            ) {
+                if (thinking && !paused) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = if (canAnswer) Night else InkMuted,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在生成答案…", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                } else {
+                    Icon(
+                        Icons.Filled.QuestionAnswer,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text =
+                            when {
+                                paused -> "课堂已暂停"
+                                detected.isEmpty() -> "等待老师提问"
+                                currentAnswered -> "本题已回答"
+                                else -> "回答上一问"
+                            },
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 「自动 / 手动」双段开关：自动=识别到提问直接答，手动=只识别、按下按钮才答。 */
+@Composable
+private fun AnswerModeSwitch(
+    auto: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(Night.copy(alpha = 0.62f))
+                .padding(2.dp)
+                .selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AnswerModeSegment("自动", selected = auto) { onChange(true) }
+        AnswerModeSegment("手动", selected = !auto) { onChange(false) }
+    }
+}
+
+@Composable
+private fun AnswerModeSegment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier =
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (selected) Accent.copy(alpha = 0.18f) else Color.Transparent)
+                .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Accent else InkMuted,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
     }
 }
 
@@ -603,12 +907,16 @@ private fun AnswerHistoryList(
     thinking: Boolean,
     paused: Boolean,
     notice: String?,
+    pendingQuestion: String?,
+    manual: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
     // 有新答案时回到最新一条；旧答案仍可向下滑动查看。
-    LaunchedEffect(history.firstOrNull()?.question, history.size) {
-        if (history.isNotEmpty()) listState.animateScrollToItem(0)
+    LaunchedEffect(history.firstOrNull()?.question, history.size, pendingQuestion) {
+        if (history.isNotEmpty() || !pendingQuestion.isNullOrBlank()) {
+            listState.animateScrollToItem(0)
+        }
     }
     LazyColumn(
         state = listState,
@@ -616,7 +924,12 @@ private fun AnswerHistoryList(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 4.dp),
     ) {
-        if (thinking) {
+        if (manual && !pendingQuestion.isNullOrBlank()) {
+            item(key = "pending_question") {
+                PendingQuestionCard(pendingQuestion)
+            }
+        }
+        if (thinking && !paused) {
             item(key = "thinking") {
                 Row(
                     modifier =
@@ -632,7 +945,11 @@ private fun AnswerHistoryList(
                         strokeWidth = 1.6.dp,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("正在生成下一问的答案…", color = InkMuted, fontSize = 12.sp)
+                    Text(
+                        if (manual) "正在生成答案…" else "正在生成下一问的答案…",
+                        color = InkMuted,
+                        fontSize = 12.sp,
+                    )
                 }
             }
         }
@@ -668,6 +985,44 @@ private fun AnswerHistoryList(
 }
 
 @Composable
+private fun PendingQuestionCard(question: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = Accent.copy(alpha = 0.07f),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.AutoAwesome,
+                    contentDescription = null,
+                    tint = Accent,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "待回答",
+                    color = Accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "“$question”",
+                color = Ink,
+                fontSize = 16.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun AnswerCard(
     item: QaResult,
     number: Int,
@@ -688,6 +1043,43 @@ private fun AnswerCard(
                     letterSpacing = 0.6.sp,
                 )
                 Spacer(Modifier.weight(1f))
+                val sourceLabel =
+                    when {
+                        item.source == QaSource.CLOUD_FALLBACK -> {
+                            val local = item.localConfidence
+                            if (local == null) "本地不可用 · 云端补答" else "本地${(local * 100).toInt()}% · 云端补答"
+                        }
+                        item.source == QaSource.LOCAL -> {
+                            val local = ((item.localConfidence ?: item.confidence) * 100).toInt()
+                            val suffix =
+                                when {
+                                    item.fallbackReason?.contains("未配置") == true -> " · 未配云端"
+                                    item.fallbackReason?.contains("未开启") == true -> " · 未开补答"
+                                    item.fallbackReason?.contains("云端") == true -> " · 云端失败"
+                                    item.usedKnowledge > 0 -> " · ${item.usedKnowledge}条资料"
+                                    else -> ""
+                                }
+                            "本地${local}%$suffix"
+                        }
+                        else -> null
+                    }
+                if (sourceLabel != null) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Accent.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            sourceLabel,
+                            color = Accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
                 if (latest) {
                     Text("刚刚生成", color = Accent.copy(alpha = 0.72f), fontSize = 10.sp)
                 }
@@ -718,6 +1110,7 @@ private fun DetectedQuestionPane(
     question: String,
     thinking: Boolean,
     liveQa: Boolean,
+    autoAnswer: Boolean,
     paused: Boolean,
     notice: String?,
     modifier: Modifier = Modifier,
@@ -760,7 +1153,7 @@ private fun DetectedQuestionPane(
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (thinking && liveQa) {
+                    if (thinking && liveQa && !paused) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(12.dp),
                             color = Accent,
@@ -776,6 +1169,7 @@ private fun DetectedQuestionPane(
                                         // 暂停时答案被有意丢弃，不是“没生成”，别让用户去检查 Key
                                         paused -> "课堂已暂停，继续后老师再问到时会重新作答。"
                                         !liveQa -> "本节课未开启课堂答题，可在开始课堂时勾选。"
+                                        !autoAnswer -> "问题已识别，点下方「回答上一问」请求 AI 答案。"
                                         else -> "本题没有生成答案。请检查 AI Key、模型和网络后，再问一次。"
                                     },
                             color = if (notice.isNullOrBlank()) InkMuted else Danger,

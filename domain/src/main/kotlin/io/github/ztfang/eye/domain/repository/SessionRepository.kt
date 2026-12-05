@@ -56,6 +56,12 @@ interface SessionRepository {
 
     suspend fun deleteSession(id: Long)
 
+    /** 重命名课程（详情页“更多 → 重命名”）。 */
+    suspend fun renameSession(
+        id: Long,
+        courseName: String,
+    )
+
     suspend fun addSegment(segment: TranscriptSegment)
 
     suspend fun clearRefinedSegments(sessionId: Long)

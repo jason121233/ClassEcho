@@ -1,5 +1,6 @@
 package io.github.ztfang.eye.desktop.data
 
+import io.github.ztfang.eye.domain.model.AiBackend
 import io.github.ztfang.eye.domain.model.CloudTranslationProvider
 import io.github.ztfang.eye.domain.model.DisplayMode
 import io.github.ztfang.eye.domain.model.TranslationEngine
@@ -121,6 +122,30 @@ class DesktopSettingsRepository(
     override val llmModel: Flow<String> = state.map { it.llmModel }
 
     override val llmProvider: Flow<String> = state.map { it.llmProvider }
+
+    // ---------------- 本地 AI ----------------
+    // Android 端有本地 llama.cpp 答题/纠错；桌面端暂未接入本地模型，
+    // 这里按“云端”返回，保证接口实现完整、行为与桌面端实际能力一致。
+    override val aiBackend: Flow<AiBackend> =
+        state.map { runCatching { AiBackend.valueOf(it.aiBackend) }.getOrDefault(AiBackend.CLOUD) }
+
+    override suspend fun setAiBackend(backend: AiBackend) = edit { it.copy(aiBackend = backend.name) }
+
+    override val localLlmModelId: Flow<String> = state.map { it.localLlmModelId }
+
+    override suspend fun setLocalLlmModelId(id: String) = edit { it.copy(localLlmModelId = id.trim()) }
+
+    override val localCloudFallbackEnabled: Flow<Boolean> = state.map { it.localCloudFallbackEnabled }
+
+    override suspend fun setLocalCloudFallbackEnabled(enabled: Boolean) = edit { it.copy(localCloudFallbackEnabled = enabled) }
+
+    override val localFallbackThreshold: Flow<Float> = state.map { it.localFallbackThreshold }
+
+    override suspend fun setLocalFallbackThreshold(value: Float) = edit { it.copy(localFallbackThreshold = value) }
+
+    override val localAsrCorrectionEnabled: Flow<Boolean> = state.map { it.localAsrCorrectionEnabled }
+
+    override suspend fun setLocalAsrCorrectionEnabled(enabled: Boolean) = edit { it.copy(localAsrCorrectionEnabled = enabled) }
 
     override val isLlmConfigReady: Flow<Boolean> =
         combine(llmProvider, llmUrl, openAiKey, claudeKey) { provider, url, openAi, claude ->

@@ -132,7 +132,8 @@ private fun AiBubble(text: String) {
                     shape = shape,
                 ).padding(horizontal = Dimens.SpaceMd, vertical = Dimens.SpaceSm + Dimens.SpaceXxs),
     ) {
-        Text(
+        // 助手回复里常有 \(...\)、$...$ 形式的公式，走混排渲染；没有公式时等价于普通 Text。
+        MathText(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
@@ -168,7 +169,8 @@ private fun UserBubble(text: String) {
                     ),
                 ).padding(horizontal = Dimens.SpaceMd, vertical = Dimens.SpaceSm + Dimens.SpaceXxs),
     ) {
-        Text(
+        // 用户也可能直接贴公式提问，同样做行内渲染（白色字配紫色气泡）。
+        MathText(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White,

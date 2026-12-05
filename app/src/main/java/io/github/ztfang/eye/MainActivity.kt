@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CopyAll
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Info
@@ -62,12 +63,15 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -81,11 +85,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,8 +116,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
 import io.github.ztfang.eye.domain.model.PostSessionTasks
+import io.github.ztfang.eye.domain.model.ModelCatalog
 import io.github.ztfang.eye.domain.model.ModelStatus
 import io.github.ztfang.eye.domain.model.SessionConfig
+import io.github.ztfang.eye.domain.model.SherpaOnnxModel
 import io.github.ztfang.eye.domain.model.TranslationEngine
 import io.github.ztfang.eye.engine.translation.TranslationPrepFailureKind
 import io.github.ztfang.eye.ui.components.AccentTone
@@ -129,10 +137,8 @@ import io.github.ztfang.eye.ui.components.TopAppBar
 import io.github.ztfang.eye.ui.screen.HistoryScreen
 import io.github.ztfang.eye.ui.screens.ApiSettingsScreen
 import io.github.ztfang.eye.ui.screens.CloudTranslationSettingsScreen
-import io.github.ztfang.eye.ui.session.EndSessionSheet
 import io.github.ztfang.eye.ui.session.LiveClassScreen
 import io.github.ztfang.eye.ui.session.SessionDetailScreen
-import io.github.ztfang.eye.ui.session.SessionsScreen
 import io.github.ztfang.eye.ui.session.NewCourseScreen
 import io.github.ztfang.eye.ui.screens.LocalModelsScreen
 import io.github.ztfang.eye.ui.screens.CloudAsrSettingsScreen
@@ -273,9 +279,7 @@ sealed class Screen(
 ) {
     object Subtitle : Screen("subtitle", R.string.tab_subtitle, Icons.Filled.Home) // 首页
 
-    object Sessions : Screen("sessions", R.string.tab_sessions, Icons.Filled.Menu) // 课堂记录
-
-    object Assistant : Screen("assistant", R.string.tab_assistant, Icons.Filled.Star) // AI助手屏
+    object Assistant : Screen("assistant", R.string.tab_assistant, Icons.Filled.Star) // AI助手屏（首页右上角进入）
 
     object Settings : Screen("settings", R.string.tab_settings, Icons.Filled.Settings) // 设置屏
 
@@ -311,9 +315,6 @@ fun EyeOpenerApp(
     // 创建导航控制器，管理应用内页面跳转
     val navController = rememberNavController()
     val context = LocalContext.current
-    // 从「课堂」Tab 点新建时，先切回首页，再由首页打开新建课程页
-    var newCourseRequest by remember { mutableStateOf(false) }
-
     // 首次引导：全屏显示引导页，覆盖所有内容。
     // showOnboarding 底层是 DataStore 的异步 Flow（不是 StateFlow），首帧必然拿不到真实值。
     // 若 initial 给 true，首帧就会把整页引导画出来，等数据到达后再切走主界面——
@@ -352,7 +353,12 @@ fun EyeOpenerApp(
                 if (id != null) {
                     navController.navigate("session_detail/$id")
                 } else {
-                    navController.navigate(Screen.Sessions.route) { launchSingleTop = true }
+                    // 「课堂」列表已经并入首页，不能再导航到已删除的 sessions 路由
+                    // （NavHost 里没有该 destination 时 navigate 会直接抛 IllegalArgumentException）。
+                    navController.navigate(Screen.Subtitle.route) {
+                        launchSingleTop = true
+                        popUpTo(Screen.Subtitle.route) { inclusive = true }
+                    }
                 }
             },
         )
@@ -380,12 +386,20 @@ fun EyeOpenerApp(
     }
 
     // Scaffold 提供应用基本结构，包含底部导航栏
+    // 只在两个一级 Tab 上显示底部栏：详情页、开始上课页这类「任务页」不该被 Tab 栏压住。
+    // 助手页不再是 Tab（和课堂里的答题/翻译重叠），改由首页右上角进入，因此也不显示底部栏。
+    val scaffoldEntry by navController.currentBackStackEntryAsState()
+    val scaffoldRoute = scaffoldEntry?.destination?.route
+    val topLevelRoutes = remember { setOf(Screen.Subtitle.route, Screen.Settings.route) }
+    var hiddenByPage by remember { mutableStateOf(false) }
     Scaffold(
         bottomBar = {
-            Column(
-                modifier = Modifier.imePadding(),
-            ) {
-                BottomNavigationBar(navController = navController)
+            if (!hiddenByPage && scaffoldRoute in topLevelRoutes) {
+                Column(
+                    modifier = Modifier.imePadding(),
+                ) {
+                    BottomNavigationBar(navController = navController)
+                }
             }
         },
         containerColor = Color.Transparent,
@@ -397,7 +411,7 @@ fun EyeOpenerApp(
             modifier = Modifier.padding(innerPadding),
         ) {
             // 三个主 Tab 页面
-            composable(Screen.Subtitle.route) {
+            composable(Screen.Subtitle.route) { entry ->
                 SubtitleScreen(
                     subtitleManager = subtitleManager,
                     onNavigateToLocal = { navController.navigate(Screen.LocalModels.route) },
@@ -405,24 +419,17 @@ fun EyeOpenerApp(
                     onNavigateToCloud = { navController.navigate(Screen.CloudTranslation.route) },
                     onNavigateToCloudAsr = { navController.navigate(Screen.CloudAsr.route) },
                     onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
-                    onNavigateToSessions = { navController.navigate(Screen.Sessions.route) },
                     onOpenSession = { id -> navController.navigate("session_detail/$id") },
-                    newCourseRequest = newCourseRequest,
-                    onNewCourseRequestHandled = { newCourseRequest = false },
+                    onOpenAssistant = { navController.navigate(Screen.Assistant.route) },
+                    onFullScreenChanged = { hiddenByPage = it },
+                    // 再点一次「课堂」Tab 的回顶信号（BottomNavigationBar 写入，这里读出）
+                    scrollToTop = entry.savedStateHandle.getStateFlow(SCROLL_TO_TOP_KEY, 0L),
                 )
             }
-            composable(Screen.Assistant.route) { AssistantScreen() }
-            composable(Screen.Sessions.route) {
-                SessionsScreen(
-                    sessionManager = subtitleManager.classroomSession,
-                    onOpen = { id -> navController.navigate("session_detail/$id") },
-                    onNewCourse = {
-                        newCourseRequest = true
-                        val popped = navController.popBackStack(Screen.Subtitle.route, inclusive = false)
-                        if (!popped) navController.navigate(Screen.Subtitle.route) { launchSingleTop = true }
-                    },
-                )
+            composable(Screen.Assistant.route) {
+                AssistantScreen(onBack = { navController.popBackStack() })
             }
+            // 「课堂」列表并入首页（同一个 Tab 内展示全部课程），不再单独占一个底部 Tab。
             composable("session_detail/{sessionId}") { entry ->
                 val id = entry.arguments?.getString("sessionId")?.toLongOrNull()
                 if (id != null) {
@@ -507,13 +514,18 @@ fun EyeOpenerApp(
 }
 
 /**
- * 底部导航栏组件，管理三个主 Tab（字幕、助手、设置）的切换
+ * 底部导航栏组件，管理两个主 Tab（课堂、设置）的切换
  * @param navController 导航控制器，用于执行页面跳转
  */
+
+/** 首页 SavedStateHandle 里“再点一次课堂 Tab 回到顶部”的计数键。 */
+private const val SCROLL_TO_TOP_KEY = "scroll_to_top"
+
 @Composable
 fun BottomNavigationBar(navController: NavController) {
-    // 底部导航只显示四个主页面
-    val items = listOf(Screen.Subtitle, Screen.Sessions, Screen.Assistant, Screen.Settings)
+    // 底部只留两个真正互不重叠的一级入口：课堂（含全部记录与开始上课）/ 设置。
+    // 助手页和课堂里的“答题 / 翻译”高度重叠，不再占一个 Tab，改从首页右上角进入。
+    val items = listOf(Screen.Subtitle, Screen.Settings)
     // 获取当前导航栈顶条目，用于判断当前选中的页面
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
@@ -542,6 +554,12 @@ fun BottomNavigationBar(navController: NavController) {
                             // 恢复之前保存的页面状态
                             restoreState = true
                         }
+                    } else if (screen.route == Screen.Subtitle.route) {
+                        // 已经在首页时再点「课堂」：以前什么都不发生，用户会以为 Tab 失效。
+                        // 现在把首页列表滚回顶部（和主流 App 的“再点一次回顶”一致）。
+                        val entry = navBackStackEntry ?: return@NavigationBarItem
+                        val next = (entry.savedStateHandle.get<Long>(SCROLL_TO_TOP_KEY) ?: 0L) + 1L
+                        entry.savedStateHandle[SCROLL_TO_TOP_KEY] = next
                     }
                 },
             )
@@ -910,10 +928,12 @@ fun SubtitleScreen(
     onNavigateToCloud: () -> Unit = {},
     onNavigateToCloudAsr: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
-    onNavigateToSessions: () -> Unit = {},
     onOpenSession: (Long) -> Unit = {},
-    newCourseRequest: Boolean = false,
-    onNewCourseRequestHandled: () -> Unit = {},
+    onOpenAssistant: () -> Unit = {},
+    // 开始上课页是「整页任务」，需要把底部 Tab 栏藏起来，避免表单被 Tab 栏压住。
+    onFullScreenChanged: (Boolean) -> Unit = {},
+    // 再点一次「课堂」Tab 时递增，首页列表随之滚回顶部；null 表示不需要这个行为。
+    scrollToTop: StateFlow<Long>? = null,
     settingsViewModel: io.github.ztfang.eye.viewmodel.SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -923,6 +943,12 @@ fun SubtitleScreen(
     val bundledPreparing =
         modelStates.firstOrNull {
             it.modelName.startsWith("SHERPA_ONNX_ASR_") && it.status == ModelStatus.DOWNLOADING
+        }
+    // 高精度离线模型（FireRed）是否已下载：未下载时开始页禁用该档
+    val fireRedReady =
+        modelStates.any {
+            it.modelName == ModelCatalog.sherpaOnnxModelName(SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8.modelId) &&
+                it.status == ModelStatus.AVAILABLE
         }
     // 悬浮字幕开关状态
     // 初值必须从 SubtitleManager 取：Activity 重建（切换应用/后台被回收再回来）时
@@ -973,14 +999,10 @@ fun SubtitleScreen(
     // 直接读 StateFlow.value 会漏掉后续变更，Compose 也不会重组。
     val sessionConfig by sessionManager.config.collectAsState()
     var showNewCoursePage by remember { mutableStateOf(false) }
-    LaunchedEffect(newCourseRequest) {
-        if (newCourseRequest) {
-            showNewCoursePage = true
-            onNewCourseRequestHandled()
-        }
-    }
-    var showSubtitleSettings by remember { mutableStateOf(false) }
-    var showEndSheet by remember { mutableStateOf(false) }
+    // 开始上课页整页时隐藏底部 Tab 栏
+    LaunchedEffect(showNewCoursePage) { onFullScreenChanged(showNewCoursePage) }
+    DisposableEffect(Unit) { onDispose { onFullScreenChanged(false) } }
+    var showTranslationSetup by remember { mutableStateOf(false) }
     var pendingConfig by remember { mutableStateOf<SessionConfig?>(null) }
     var pendingCourse by remember { mutableStateOf("") }
     val sessionScope = rememberCoroutineScope()
@@ -1091,6 +1113,8 @@ fun SubtitleScreen(
             sessionManager
                 .startSession(config, course)
                 .onSuccess {
+                    pendingConfig = null
+                    pendingCourse = ""
                     // 这个标记只作为“音频会话运行中”的门闩，不再创建任何浮窗。
                     subtitleManager.setOverlayActive(true)
                     runCatching { ClassroomAudioService.start(context) }
@@ -1105,6 +1129,8 @@ fun SubtitleScreen(
                     if (config.transcribe) subtitleManager.ensureModelsLoaded()
                     // activeSessionId 已置位，EyeOpenerApp 会自动切到全屏课堂页。
                 }.onFailure { e ->
+                    pendingConfig = null
+                    pendingCourse = ""
                     subtitleManager.setOverlayActive(false)
                     Toast.makeText(context, e.message ?: "无法开始课堂", Toast.LENGTH_LONG).show()
                 }
@@ -1220,14 +1246,9 @@ fun SubtitleScreen(
             // 新课堂：先让用户确认这节课跑什么、显示什么
             showNewCoursePage = true
         } else {
-            // 课堂进行中：先停采集，再让用户选择收尾动作
-            if (sessionManager.isActive()) {
-                showEndSheet = true
-            } else {
-                isOverlayOn = false
-                subtitleManager.setOverlayActive(false)
-                context.stopService(Intent(context, FloatingSubtitleService::class.java))
-            }
+            isOverlayOn = false
+            subtitleManager.setOverlayActive(false)
+            context.stopService(Intent(context, FloatingSubtitleService::class.java))
         }
     }
 
@@ -1235,6 +1256,8 @@ fun SubtitleScreen(
         NewCourseScreen(
             initial = sessionConfig,
             defaultCourseName = defaultCourseName,
+            fireRedReady = fireRedReady,
+            translationEngine = selectedEngine,
             onBack = { showNewCoursePage = false },
             onStart = { config, course ->
                 if (bundledPreparing != null) {
@@ -1245,9 +1268,42 @@ fun SubtitleScreen(
                     ).show()
                     return@NewCourseScreen
                 }
+                if (config.asrModel == SessionConfig.ASR_FIRE_RED && !fireRedReady) {
+                    Toast.makeText(
+                        context,
+                        "FireRed 高精度模型未下载，请先到 设置 → 模型下载 下载（约 740MB）",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@NewCourseScreen
+                }
+                if (config.liveTranslation && config.translationEngine == TranslationEngine.CLOUD && cloudApiKey.isBlank()) {
+                    showNewCoursePage = false
+                    Toast.makeText(
+                        context,
+                        "云端翻译需要先填 API Key，已为你打开云端翻译设置",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    onNavigateToCloud()
+                    return@NewCourseScreen
+                }
+                if (config.liveTranslation && config.translationEngine == io.github.ztfang.eye.domain.model.TranslationEngine.AI && !isLlmReady) {
+                    showNewCoursePage = false
+                    Toast.makeText(
+                        context,
+                        "AI 翻译需要先配置大模型，已为你打开 API 设置",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    onNavigateToApi()
+                    return@NewCourseScreen
+                }
                 pendingConfig = config
                 pendingCourse = course
                 if (config.liveQa && !isLlmReady) {
+                    // 中断开始流程时必须把 pendingConfig 一起清掉：
+                    // 旧实现留着一个“已确认但没开课”的快照，下次从别的入口回来点开始
+                    // 会用这份过期配置直接建课。
+                    pendingConfig = null
+                    pendingCourse = ""
                     showNewCoursePage = false
                     Toast.makeText(
                         context,
@@ -1257,6 +1313,9 @@ fun SubtitleScreen(
                     onNavigateToApi()
                     return@NewCourseScreen
                 }
+                // 翻译引擎在“真正开始”这一刻才写全局：用户在表单里来回点几下又取消，
+                // 不应该把首页默认值改掉。
+                subtitleManager.updateTranslationEngine(config.translationEngine)
                 showNewCoursePage = false
                 // v1.5：不再申请悬浮窗权限，也不创建浮窗；直接进全屏课堂。
                 checkMicAndStart(context)
@@ -1267,7 +1326,16 @@ fun SubtitleScreen(
 
     // UI 布局：首页 = 课程仪表盘。新建课程 / 最近课程 / 配置状态在前，
     // 字幕引擎与语言收进可折叠的「字幕与翻译」区，避免一打开首页只看到一个开关。
+    val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val noScrollSignal = remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }
+    val scrollToTopTick by (scrollToTop ?: noScrollSignal).collectAsState()
+    LaunchedEffect(scrollToTopTick) {
+        if (scrollToTopTick > 0L && homeListState.firstVisibleItemIndex > 0) {
+            runCatching { homeListState.animateScrollToItem(0) }
+        }
+    }
     LazyColumn(
+        state = homeListState,
         modifier =
             Modifier
                 .fillMaxSize()
@@ -1275,8 +1343,10 @@ fun SubtitleScreen(
         verticalArrangement = Arrangement.spacedBy(Dimens.SectionGap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 顶部栏：标题 + 新建课程 + 设置
-        item {
+        // 顶部栏：标题 + AI 助手入口 + 设置。
+        // 右上角原来是「+ 新建课程」，和下方大卡「开始一节课」是同一件事，留一个即可；
+        // 这个位置改为 AI 助手（它不再占底部 Tab），设置保留给从列表深处一键回到设置页。
+            item {
             Row(
                 modifier =
                     Modifier
@@ -1303,12 +1373,12 @@ fun SubtitleScreen(
                             .size(44.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .clickable { showNewCoursePage = true },
+                            .clickable(onClick = onOpenAssistant),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = "新建课程",
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = "AI 助手",
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 }
@@ -1331,131 +1401,64 @@ fun SubtitleScreen(
             }
         }
 
-        // 正在上课 / 开始新课程
+        // 开始新课程（课堂进行中时整页会被全屏课堂覆盖，这里不需要第二套“正在上课”卡片）
         item {
-            val activeId = activeSessionId
-            val activeCourse =
-                recentSessions.firstOrNull { it.id == activeId }?.courseName ?: "正在上课"
-            if (activeId != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.ScreenPaddingH),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.ScreenPaddingH),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFFE3F7F8), Color(0xFFE7F2FD)),
+                                ),
+                            ).padding(20.dp),
                 ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFF0E93A6), Color(0xFF0B6FC2)),
-                                    ),
-                                ).padding(20.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier =
-                                        Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFB9F6CA)),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("正在上课", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.9f))
-                            }
-                            Text(
-                                text = activeCourse,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
-                            Text(
-                                text =
-                                    sessionStartedAt?.let {
-                                        "开始于 " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it))
-                                    } ?: "课堂进行中",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.78f),
-                            )
-                            sessionProgress?.let { p ->
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("${p.label} ${(p.fraction * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                                    LinearProgressIndicator(
-                                        progress = { p.fraction.coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        color = Color.White,
-                                        trackColor = Color.White.copy(alpha = 0.25f),
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = { onOpenSession(activeId) },
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0E93A6)),
-                                ) { Text("查看课堂") }
-                                Button(
-                                    onClick = { showEndSheet = true },
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White),
-                                ) { Text("结束并保存") }
-                            }
-                        }
-                    }
-                }
-            } else {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.ScreenPaddingH),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFFE3F7F8), Color(0xFFE7F2FD)),
-                                    ),
-                                ).padding(20.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "准备开始今天的课",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF1F2A44),
-                            )
-                            Text(
-                                text = "新建课程后，录音、实时字幕、课堂答题和课后总结都在「课堂」里继续。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF4A5878),
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Button(
-                                onClick = { showNewCoursePage = true },
-                                shape = RoundedCornerShape(14.dp),
-                            ) { Text("新建课程") }
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "准备开始今天的课",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1F2A44),
+                        )
+                        Text(
+                            text = "录音、实时字幕、翻译、课堂答题和课后总结，一节课里全部搞定。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF4A5878),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { showNewCoursePage = true },
+                            shape = RoundedCornerShape(14.dp),
+                        ) { Text("开始一节课") }
                     }
                 }
             }
         }
 
-        // 最近课程
+        // 我的课堂：首页就是完整列表，不再留一个「最近 3 条 + 查看全部」的二段式。
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.ScreenPaddingH),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "最近课程",
+                    text = "我的课堂",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onNavigateToSessions) { Text("查看全部") }
+                if (recentSessions.isNotEmpty()) {
+                    Text(
+                        "${recentSessions.size} 节",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -1482,7 +1485,7 @@ fun SubtitleScreen(
                 }
             }
         } else {
-            items(recentSessions.take(3)) { session ->
+            items(recentSessions) { session ->
                 Card(
                     modifier =
                         Modifier
@@ -1514,122 +1517,128 @@ fun SubtitleScreen(
                         }
                         if (session.status == io.github.ztfang.eye.domain.model.SessionStatus.RECORDING) {
                             Text("进行中", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0E93A6))
-                        } else {
-                            Text("查看", style = MaterialTheme.typography.labelMedium, color = Color(0xFF0E93A6))
                         }
                     }
                 }
             }
         }
 
-        // 配置状态
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.ScreenPaddingH),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.66f)),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("配置状态", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    HomeStatusRow(
-                        title = "本地识别模型",
-                        value =
-                            bundledPreparing?.let {
-                                "内置模型准备中 ${(it.progress * 100).toInt()}%"
-                            } ?: "已内置 · 管理",
-                        ok = bundledPreparing == null,
-                        onClick = onNavigateToLocal,
-                    )
-                    HomeStatusRow(
-                        title = "AI Key",
-                        value = if (isLlmReady) "已配置" else "未配置",
-                        ok = isLlmReady,
-                        onClick = onNavigateToApi,
-                    )
-                    HomeStatusRow(
-                        title = "云端语音识别",
-                        value = if (cloudAsrApiKey.isNotBlank()) "已配置" else "未配置",
-                        ok = cloudAsrApiKey.isNotBlank(),
-                        onClick = onNavigateToCloudAsr,
-                    )
+        // 只在「真的缺东西」时提示。
+        // 旧版常驻一张「配置状态」卡，罗列 3 行，其中两行永远是“已配置”，
+        // 每次打开首页都在提醒用户“你配置过的东西”，信息量为零，还占了黄金位置。
+        if (bundledPreparing != null || !isLlmReady) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.ScreenPaddingH),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.66f)),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (bundledPreparing != null) {
+                            HomeStatusRow(
+                                title = "本地识别模型",
+                                value = "内置模型准备中 ${(bundledPreparing!!.progress * 100).toInt()}%",
+                                ok = false,
+                                onClick = onNavigateToLocal,
+                            )
+                        }
+                        if (!isLlmReady) {
+                            HomeStatusRow(
+                                title = "AI 答题 / 云端总结",
+                                value = "未配置 Key，点此配置",
+                                ok = false,
+                                onClick = onNavigateToApi,
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // 字幕与翻译（可折叠，保留原有引擎/语言能力，但不再占据首页主位）
+        // 翻译与语言：一行入口。
+        // 旧版这里是一张可展开的卡片，展开后是 3 张大引擎卡 + 语言切换器；
+        // 而“这节课用什么翻译”其实在开始课堂时已经会问，首页只需要留一个改默认值的地方。
         item {
             Card(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = Dimens.ScreenPaddingH)
-                        .clickable { showSubtitleSettings = !showSubtitleSettings },
+                        .clickable { showTranslationSetup = true },
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.66f)),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Icon(
+                        imageVector = Icons.Filled.Translate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("字幕与翻译", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("翻译与语言", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         Text(
                             text = "${selectedEngine.name} · ${sourceLang.chineseName} → ${targetLang.chineseName}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                         )
                     }
-                    Text(if (showSubtitleSettings) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = Color(0xFF0E93A6))
-                }
-            }
-        }
-
-        if (showSubtitleSettings) {
-            item {
-                EngineSection(
-                    selected = selectedEngine,
-                    onSelect = { engine ->
-                        if (engine == TranslationEngine.AI && !isLlmReady) {
-                            showLlmConfigAlert = true
-                            return@EngineSection
-                        }
-                        if (engine == TranslationEngine.CLOUD && cloudApiKey.isBlank()) {
-                            showCloudConfigAlert = true
-                            return@EngineSection
-                        }
-                        subtitleManager.updateTranslationEngine(engine)
-                        subtitleManager.ensureModelsLoaded()
-                    },
-                    modifier = Modifier.padding(horizontal = Dimens.ScreenPaddingH),
-                )
-            }
-            item {
-                LanguageSwitcher(
-                    sourceLabel = stringResource(R.string.language_source_label),
-                    sourceSubtitle = sourceLang.chineseName,
-                    targetLabel = stringResource(R.string.language_target_label),
-                    targetSubtitle = targetLang.chineseName,
-                    onSourceClick = { showSourcePicker = true },
-                    onTargetClick = { showTargetPicker = true },
-                    onSwapClick = {
-                        val tgt = subtitleState.targetLanguage
-                        val canSwap = MlKitLanguages.VOSK_SOURCE_LANGUAGES.any { it.code == tgt }
-                        if (!canSwap) {
-                            Toast.makeText(context, "目标语言不支持语音识别，无法互换。", Toast.LENGTH_SHORT).show()
-                            return@LanguageSwitcher
-                        }
-                        val src = subtitleState.sourceLanguage
-                        subtitleManager.updateSourceLanguage(tgt)
-                        subtitleManager.updateTargetLanguage(src)
-                    },
-                )
-                if (transModelState.status == SubtitleManager.TranslationModelStatus.DOWNLOADING) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.ScreenPaddingH))
+                    Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
 
         item { Spacer(modifier = Modifier.height(Dimens.SpaceMd)) }
+    }
+
+    if (showTranslationSetup) {
+        TranslationSetupDialog(
+            engine = selectedEngine,
+            source = sourceLang,
+            target = targetLang,
+            isLlmReady = isLlmReady,
+            hasCloudKey = cloudApiKey.isNotBlank(),
+            downloading = transModelState.status == SubtitleManager.TranslationModelStatus.DOWNLOADING,
+            onSelectEngine = { engine ->
+                if (engine == TranslationEngine.AI && !isLlmReady) {
+                    showLlmConfigAlert = true
+                } else if (engine == TranslationEngine.CLOUD && cloudApiKey.isBlank()) {
+                    showCloudConfigAlert = true
+                } else {
+                    subtitleManager.updateTranslationEngine(engine)
+                    subtitleManager.ensureModelsLoaded()
+                }
+            },
+            onPickSource = {
+                showTranslationSetup = false
+                showSourcePicker = true
+            },
+            onPickTarget = {
+                showTranslationSetup = false
+                showTargetPicker = true
+            },
+            onSwap = {
+                val tgt = subtitleState.targetLanguage
+                val canSwap = MlKitLanguages.VOSK_SOURCE_LANGUAGES.any { it.code == tgt }
+                if (!canSwap) {
+                    Toast.makeText(context, "目标语言不支持语音识别，无法互换。", Toast.LENGTH_SHORT).show()
+                } else {
+                    val src = subtitleState.sourceLanguage
+                    subtitleManager.updateSourceLanguage(tgt)
+                    subtitleManager.updateTargetLanguage(src)
+                }
+            },
+            onGoCloud = {
+                showTranslationSetup = false
+                onNavigateToCloud()
+            },
+            onDismiss = { showTranslationSetup = false },
+        )
     }
     // 源语言选择弹窗
     if (showSourcePicker) {
@@ -1786,22 +1795,8 @@ fun SubtitleScreen(
         )
     }
 
-    // ============ 结束课堂面板（v1.3） ============
-    if (showEndSheet) {
-        EndSessionSheet(
-            durationMs =
-                sessionStartedAt?.let { (System.currentTimeMillis() - it).coerceAtLeast(0) } ?: 0L,
-            hasAudio = sessionConfig.recordAudio,
-            onDismiss = { showEndSheet = false },
-            onConfirm = { tasks ->
-                showEndSheet = false
-                isOverlayOn = false
-                subtitleManager.setOverlayActive(false)
-                context.stopService(Intent(context, FloatingSubtitleService::class.java))
-                sessionManager.finishAsync(tasks)
-            },
-        )
-    }
+    // 结束课堂只能在全屏课堂里做。首页在课堂进行时会被全屏课堂整页覆盖，
+    // 再留一个样式完全不同的底部结束面板，只会让“结束”出现两套逻辑（其中一套还没人看得到）。
 }
 
 /** 首页配置状态行：左侧标题，右侧状态 + 箭头；整行可点。 */
@@ -1900,6 +1895,101 @@ private fun EngineSection(
     }
 }
 
+// ============================== 翻译与语言 ==============================
+
+/**
+ * 首页唯一的翻译入口。
+ *
+ * 这里只放三件事：翻译方式、识别语言、翻译语言。旧首页把同样的内容做成
+ * 三张等大的引擎卡 + 一个语言切换器 + 一个可折叠卡片，展开后接近两屏；
+ * 但用户真正需要决定的只有“用哪种翻译”和“翻成什么语言”。
+ */
+@Composable
+private fun TranslationSetupDialog(
+    engine: TranslationEngine,
+    source: MlKitLanguage,
+    target: MlKitLanguage,
+    isLlmReady: Boolean,
+    hasCloudKey: Boolean,
+    downloading: Boolean,
+    onSelectEngine: (TranslationEngine) -> Unit,
+    onPickSource: () -> Unit,
+    onPickTarget: () -> Unit,
+    onSwap: () -> Unit,
+    onGoCloud: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("翻译与语言") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Dimens.SpaceSm)) {
+                Text(
+                    "翻译方式",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceXs)) {
+                    listOf(
+                        TranslationEngine.LOCAL to "本地",
+                        TranslationEngine.CLOUD to "云端",
+                        TranslationEngine.AI to "AI",
+                    ).forEach { (value, label) ->
+                        FilterChip(
+                            selected = engine == value,
+                            onClick = { onSelectEngine(value) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Text(
+                    text =
+                        when (engine) {
+                            TranslationEngine.LOCAL -> "本机 ML Kit 离线翻译：不联网、不计费，首次需下载语言包。"
+                            TranslationEngine.CLOUD -> "云端翻译 API：质量更稳，按服务商计费。"
+                            TranslationEngine.AI ->
+                                if (isLlmReady) "用你配置的大模型翻译：结合上下文，术语更准。" else "尚未配置大模型 Key。"
+                        },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (engine == TranslationEngine.CLOUD && !hasCloudKey) {
+                    TextButton(onClick = onGoCloud) { Text("云端翻译未配置 Key，去配置") }
+                }
+                if (downloading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                HorizontalDivider()
+                LanguageRow(label = "识别语言", value = source.chineseName, onClick = onPickSource)
+                LanguageRow(label = "翻译为", value = target.chineseName, onClick = onPickTarget)
+                TextButton(onClick = onSwap) { Text("互换识别 / 翻译语言") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
+}
+
+@Composable
+private fun LanguageRow(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Dimens.CornerMd))
+                .clickable(onClick = onClick)
+                .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(" ›", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 // ============================== 助手屏 ==============================
 
 /**
@@ -1916,7 +2006,7 @@ data class ChatMessage(
 
 /** AI 助手页：LLM 多轮对话 + imePadding 跟随软键盘 + 麦克风长按 SpeechRecognizer + 声波动画。 */
 @Composable
-fun AssistantScreen() {
+fun AssistantScreen(onBack: (() -> Unit)? = null) {
     val viewModel: io.github.ztfang.eye.viewmodel.AssistantViewModel = hiltViewModel()
     val subtitleManager = viewModel.subtitleManager
     val context = LocalContext.current
@@ -1954,10 +2044,13 @@ fun AssistantScreen() {
     Column(
         modifier =
             Modifier
-                .fillMaxSize(),
+                .fillMaxSize()
+                // 助手页没有底部 Tab 栏，也没有别的组件替它处理键盘：输入框聚焦时必须自己
+                // 让出软键盘高度，否则输入框和发送键被键盘盖住（表现为“发不出去”）。
+                .imePadding(),
     ) {
-        // 顶部栏（含清除按钮）
-        AssistantTopBar(onClearClick = { viewModel.clearMessages() })
+        // 顶部栏（含返回 + 清除按钮）；助手页不再有底部 Tab，返回键必须显式给出来
+        AssistantTopBar(onClearClick = { viewModel.clearMessages() }, onBack = onBack)
 
         // 消息列表
         LazyColumn(
@@ -2058,7 +2151,21 @@ fun AssistantScreen() {
 
 // ============================== 设置屏 ==============================
 
-/** 设置页：界面语言/本地模型/API/个性化/分享/反馈/检查更新入口。 */
+/** 设置页分组标题：一行小字，替代“一张大卡塞 9 行”的平铺。 */
+@Composable
+private fun SettingsSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(start = Dimens.ScreenPaddingH + 8.dp, top = 4.dp),
+    )
+}
+
+/** 设置页：课堂与识别 / AI 与翻译 / 外观与数据 / 关于。 */
 @Composable
 fun SettingsScreen(
     onLocalClick: () -> Unit = {}, // 点击本地模型设置
@@ -2302,24 +2409,33 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(Dimens.SettingsSectionGap),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 第一组设置卡片
+            // 分组 1：课堂与识别
+            item { SettingsSectionLabel("课堂与识别") }
             item {
                 SettingsCard(
                     modifier = Modifier.padding(horizontal = Dimens.ScreenPaddingH),
                 ) {
-                    SettingsRow(
-                        icon = Icons.Filled.Language,
-                        label = stringResource(R.string.settings_row_interface_language),
-                        accent = AccentTone.Blue,
-                        value = LocaleHelper.getDisplayName(currentLanguage),
-                        onClick = { showLanguagePicker = true },
-                    )
                     SettingsRow(
                         icon = Icons.Filled.Subtitles,
                         label = stringResource(R.string.settings_row_local),
                         accent = AccentTone.Purple,
                         onClick = onLocalClick,
                     )
+                    SettingsRow(
+                        icon = Icons.Filled.Cloud,
+                        label = stringResource(R.string.settings_row_cloud_asr),
+                        accent = AccentTone.Mint,
+                        onClick = onCloudAsrClick,
+                    )
+                }
+            }
+
+            // 分组 2：AI 与翻译（三个 Key 入口放在一起，找 Key 不用在 9 行里翻）
+            item { SettingsSectionLabel("AI 与翻译") }
+            item {
+                SettingsCard(
+                    modifier = Modifier.padding(horizontal = Dimens.ScreenPaddingH),
+                ) {
                     SettingsRow(
                         icon = Icons.Filled.Settings,
                         label = stringResource(R.string.settings_row_api),
@@ -2333,10 +2449,26 @@ fun SettingsScreen(
                         onClick = onCloudClick,
                     )
                     SettingsRow(
-                        icon = Icons.Filled.Cloud,
-                        label = stringResource(R.string.settings_row_cloud_asr),
+                        icon = Icons.Filled.Search,
+                        label = stringResource(R.string.settings_row_trans_diagnostics),
                         accent = AccentTone.Mint,
-                        onClick = onCloudAsrClick,
+                        onClick = { showTransDiagnostics = true },
+                    )
+                }
+            }
+
+            // 分组 3：外观与数据
+            item { SettingsSectionLabel("外观与数据") }
+            item {
+                SettingsCard(
+                    modifier = Modifier.padding(horizontal = Dimens.ScreenPaddingH),
+                ) {
+                    SettingsRow(
+                        icon = Icons.Filled.Language,
+                        label = stringResource(R.string.settings_row_interface_language),
+                        accent = AccentTone.Blue,
+                        value = LocaleHelper.getDisplayName(currentLanguage),
+                        onClick = { showLanguagePicker = true },
                     )
                     SettingsRow(
                         icon = Icons.Filled.Person,
@@ -2350,16 +2482,11 @@ fun SettingsScreen(
                         accent = AccentTone.Coral,
                         onClick = onHistoryClick,
                     )
-                    SettingsRow(
-                        icon = Icons.Filled.Search,
-                        label = stringResource(R.string.settings_row_trans_diagnostics),
-                        accent = AccentTone.Mint,
-                        onClick = { showTransDiagnostics = true },
-                    )
                 }
             }
 
-            // 第二组设置卡片
+            // 分组 4：关于
+            item { SettingsSectionLabel("关于") }
             item {
                 SettingsCard(
                     modifier = Modifier.padding(horizontal = Dimens.ScreenPaddingH),

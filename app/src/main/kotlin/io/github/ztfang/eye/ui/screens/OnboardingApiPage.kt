@@ -48,10 +48,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.ztfang.eye.domain.model.CloudAsrCatalog
 import io.github.ztfang.eye.domain.model.CloudAsrProvider
+import io.github.ztfang.eye.domain.model.LocalLlmModel
+import io.github.ztfang.eye.engine.qa.LocalLlmRuntimeState
 import io.github.ztfang.eye.engine.translation.llm.LLMProvider
 import io.github.ztfang.eye.engine.translation.llm.LlmModelNames
 import io.github.ztfang.eye.ui.theme.Dimens
@@ -78,6 +81,8 @@ fun OnboardingApiPage(
     val currentKeyProvider by settingsViewModel.openAiKeyProvider.collectAsStateWithLifecycle(initialValue = "")
     val currentUrl by settingsViewModel.llmUrl.collectAsStateWithLifecycle(initialValue = "")
     val currentModel by settingsViewModel.llmModel.collectAsStateWithLifecycle(initialValue = "")
+    val localRuntimeState by settingsViewModel.localRuntimeState.collectAsStateWithLifecycle()
+    val localSupported = localRuntimeState !is LocalLlmRuntimeState.Unsupported
 
     var provider by rememberSaveable { mutableStateOf(LLMProvider.DEEP_SEEK) }
     var apiKey by rememberSaveable { mutableStateOf("") }
@@ -187,6 +192,44 @@ fun OnboardingApiPage(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Card(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = localSupported) {
+                        settingsViewModel.useLocalDefault { onFinished() }
+                    },
+            colors =
+                CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = if (localSupported) 0.10f else 0.04f),
+                ),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    if (localSupported) "先用本地模型（免费）" else "本机不支持本地模型",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color =
+                        if (localSupported) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                        },
+                )
+                Text(
+                    if (localSupported) {
+                        "1.5B 已内置在安装包，不填 API Key 也能课堂答题；不联网、不产生费用。翻译和课程总结可稍后再配 Key。"
+                    } else {
+                        "本地模型需要 Android 9+ 且 arm64 设备；请继续使用云端 API。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 17.sp,
+                )
+            }
+        }
 
         Text("服务商", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

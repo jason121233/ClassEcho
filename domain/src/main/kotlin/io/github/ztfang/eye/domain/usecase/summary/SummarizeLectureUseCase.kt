@@ -11,12 +11,12 @@ import javax.inject.Singleton
 /**
  * 课程总结：Map-Reduce。
  *
- * 1. 把全文按 3000 字切块（保留段落边界）；
+ * 1. 把全文按 3000 字切块（本地 Qwen 用 1400 字，见 [LOCAL_CHUNK_SIZE]）；
  * 2. 每块单独抽取结构化要点（JSON）；
  * 3. 再让模型把多块要点合并成一份完整 JSON；
  * 4. 解析失败时降级为纯文本大纲，绝不把异常糊到用户脸上。
  *
- * 不做 token 级精确计数：中文 1 字≈1 token，3000 字留足余量。
+ * 不做 token 级精确计数：中文 1 字≈1 token，3000 字留足云端余量。
  */
 @Singleton
 class SummarizeLectureUseCase
@@ -26,32 +26,51 @@ class SummarizeLectureUseCase
     ) {
         fun isReady(): Boolean = engine.isReady()
 
+        fun isReady(selected: SummaryEngine): Boolean = selected.isReady()
+
         suspend fun summarize(
             transcript: String,
+            onProgress: (Float) -> Unit = {},
+        ): Result<LectureSummary> = summarize(engine, transcript, onProgress = onProgress)
+
+        /**
+         * 用指定引擎生成总结。
+         *
+         * 云端与本地共用同一套 Map-Reduce、分块和 JSON 解析；本地引擎只是把
+         * [SummaryEngine.complete] 换成手机上的 GGUF 推理，因此不需要复制两份总结逻辑。
+         */
+        suspend fun summarize(
+            selected: SummaryEngine,
+            transcript: String,
+            chunkSize: Int = CHUNK_SIZE,
+            reduceBatchSize: Int = Int.MAX_VALUE,
             onProgress: (Float) -> Unit = {},
         ): Result<LectureSummary> {
             val text = transcript.trim()
             if (text.length < MIN_CHARS) {
                 return Result.failure(IllegalArgumentException("转写内容太短，至少需要 $MIN_CHARS 字才能总结"))
             }
-            if (!engine.isReady()) {
-                return Result.failure(IllegalStateException("尚未配置大模型，无法生成总结"))
+            if (!selected.isReady()) {
+                // 不再写死“尚未配置大模型”：本地引擎不可用时这句话会把用户引到 API 设置页，
+                // 而他真正需要做的是下载本地模型。
+                return Result.failure(IllegalStateException("总结引擎不可用，请检查大模型配置或本地模型"))
             }
 
-            val chunks = splitChunks(text)
+            val chunks = splitChunks(text, chunkSize)
             val partials = mutableListOf<String>()
             chunks.forEachIndexed { index, chunk ->
-                onProgress(0.05f + 0.7f * index / chunks.size)
+                onProgress(0.05f + 0.55f * index / chunks.size)
                 val partial =
-                    engine.complete(MAP_SYSTEM, buildMapPrompt(chunk, index, chunks.size))
+                    selected.complete(MAP_SYSTEM, buildMapPrompt(chunk, index, chunks.size))
                         .getOrElse { return Result.failure(it) }
                 partials += partial.takeIf { it.isNotBlank() } ?: "{}"
             }
 
-            onProgress(0.8f)
+            onProgress(0.65f)
             val reduced =
-                engine.complete(REDUCE_SYSTEM, buildReducePrompt(partials))
-                    .getOrElse { return Result.failure(it) }
+                reducePartials(selected, partials, reduceBatchSize) { fraction ->
+                    onProgress(0.65f + 0.3f * fraction)
+                }.getOrElse { return Result.failure(it) }
 
             onProgress(0.95f)
             val summary =
@@ -61,16 +80,63 @@ class SummarizeLectureUseCase
             return Result.success(summary)
         }
 
-        private fun splitChunks(text: String): List<String> {
-            if (text.length <= CHUNK_SIZE) return listOf(text)
+        /**
+         * 有界 Reduce。
+         *
+         * 云端上下文大，默认一次合并全部分块；本地 1.5B 只有 3072 token，
+         * 长课的 partials 直接拼起来会溢出，所以按 [batchSize] 分批合并，
+         * 直到只剩一批再输出最终 JSON。
+         */
+        private suspend fun reducePartials(
+            engine: SummaryEngine,
+            partials: List<String>,
+            batchSize: Int,
+            onProgress: (Float) -> Unit,
+        ): Result<String> {
+            if (partials.isEmpty()) return Result.success("{}")
+            val safeBatchSize = batchSize.coerceAtLeast(2)
+            var current = partials
+            // 进度必须是全局单调递增的：旧实现每轮都从 0 重新报，长课分多轮 Reduce 时
+            // 进度条会一次次往回跳（用户以为卡住了又重新开始）。
+            // 先按“每轮合并后条数”算出总批次数，再累加已完成数。
+            var totalBatches = 0
+            run {
+                var size = current.size
+                while (size > safeBatchSize) {
+                    totalBatches += (size + safeBatchSize - 1) / safeBatchSize
+                    size = (size + safeBatchSize - 1) / safeBatchSize
+                }
+            }
+            var doneBatches = 0
+            while (current.size > safeBatchSize) {
+                val batches = current.chunked(safeBatchSize)
+                val next = mutableListOf<String>()
+                batches.forEach { batch ->
+                    val merged =
+                        engine.complete(REDUCE_SYSTEM, buildReducePrompt(batch))
+                            .getOrElse { return Result.failure(it) }
+                    next += merged.takeIf { it.isNotBlank() } ?: "{}"
+                    doneBatches++
+                    onProgress((doneBatches.toFloat() / totalBatches.coerceAtLeast(1)).coerceIn(0f, 0.95f))
+                }
+                current = next
+            }
+            return engine.complete(REDUCE_SYSTEM, buildReducePrompt(current))
+        }
+
+        private fun splitChunks(
+            text: String,
+            chunkSize: Int,
+        ): List<String> {
+            if (text.length <= chunkSize) return listOf(text)
             val chunks = mutableListOf<String>()
             var start = 0
             while (start < text.length) {
-                var end = (start + CHUNK_SIZE).coerceAtMost(text.length)
+                var end = (start + chunkSize).coerceAtMost(text.length)
                 if (end < text.length) {
                     val window = text.substring(start, end)
                     val cut = maxOf(window.lastIndexOf('\n'), window.lastIndexOf('。'), window.lastIndexOf('！'), window.lastIndexOf('？'))
-                    if (cut > CHUNK_SIZE / 2) end = start + cut + 1
+                    if (cut > chunkSize / 2) end = start + cut + 1
                 }
                 chunks += text.substring(start, end)
                 start = end
@@ -169,6 +235,15 @@ class SummarizeLectureUseCase
         companion object {
             private const val MIN_CHARS = 120
             private const val CHUNK_SIZE = 3000
+
+            /**
+             * 本地 1.5B 的上下文只有 3072 token；3000 字一块再加 JSON 输出会溢出，
+             * 所以本地单独用更小的块。1400 字 + 1200 token 输出留有余量。
+             */
+            const val LOCAL_CHUNK_SIZE = 1400
+
+            /** 本地 1.5B 的 3072 context 里，一次只合并 2 个 partial。 */
+            const val LOCAL_REDUCE_BATCH = 2
 
             private val MAP_SYSTEM =
                 "你是课堂笔记整理助手。只提取原文出现的信息，禁止补充和推测。输出必须是合法 JSON。"

@@ -185,6 +185,11 @@ class SettingsDataStore(
     val llmModel: Flow<String> = context.dataStore.data.map { it[LLM_MODEL] ?: "" }
     val llmProvider: Flow<String> = context.dataStore.data.map { it[LLM_PROVIDER] ?: "OPEN_AI" }
     val sharedApiScopes: Flow<String> = context.dataStore.data.map { it[SHARED_API_SCOPES] ?: "" }
+    val aiBackend: Flow<String> = context.dataStore.data.map { it[AI_BACKEND] ?: "CLOUD" }
+    val localLlmModelId: Flow<String> = context.dataStore.data.map { it[LOCAL_LLM_MODEL_ID] ?: "qwen2.5-1.5b" }
+    val localCloudFallbackEnabled: Flow<Boolean> = context.dataStore.data.map { it[LOCAL_CLOUD_FALLBACK_ENABLED] ?: true }
+    val localFallbackThreshold: Flow<Float> = context.dataStore.data.map { it[LOCAL_FALLBACK_THRESHOLD] ?: 0.55f }
+    val localAsrCorrectionEnabled: Flow<Boolean> = context.dataStore.data.map { it[LOCAL_ASR_CORRECTION_ENABLED] ?: true }
 
     suspend fun setLlmUrl(v: String) {
         context.dataStore.edit { it[LLM_URL] = v }
@@ -200,6 +205,26 @@ class SettingsDataStore(
 
     suspend fun setSharedApiScopes(v: String) {
         context.dataStore.edit { it[SHARED_API_SCOPES] = v }
+    }
+
+    suspend fun setAiBackend(v: String) {
+        context.dataStore.edit { it[AI_BACKEND] = v }
+    }
+
+    suspend fun setLocalLlmModelId(v: String) {
+        context.dataStore.edit { it[LOCAL_LLM_MODEL_ID] = v }
+    }
+
+    suspend fun setLocalCloudFallbackEnabled(v: Boolean) {
+        context.dataStore.edit { it[LOCAL_CLOUD_FALLBACK_ENABLED] = v }
+    }
+
+    suspend fun setLocalFallbackThreshold(v: Float) {
+        context.dataStore.edit { it[LOCAL_FALLBACK_THRESHOLD] = v.coerceIn(0.2f, 0.9f) }
+    }
+
+    suspend fun setLocalAsrCorrectionEnabled(v: Boolean) {
+        context.dataStore.edit { it[LOCAL_ASR_CORRECTION_ENABLED] = v }
     }
 
     // ============ 云端识别（OpenAI 兼容 /audio/transcriptions） ============
@@ -274,6 +299,11 @@ class SettingsDataStore(
         private val LLM_MODEL = stringPreferencesKey("llm_model")
         private val LLM_PROVIDER = stringPreferencesKey("llm_provider")
         private val SHARED_API_SCOPES = stringPreferencesKey("shared_api_scopes")
+        private val AI_BACKEND = stringPreferencesKey("ai_backend")
+        private val LOCAL_LLM_MODEL_ID = stringPreferencesKey("local_llm_model_id")
+        private val LOCAL_CLOUD_FALLBACK_ENABLED = booleanPreferencesKey("local_cloud_fallback_enabled")
+        private val LOCAL_FALLBACK_THRESHOLD = floatPreferencesKey("local_fallback_threshold")
+        private val LOCAL_ASR_CORRECTION_ENABLED = booleanPreferencesKey("local_asr_correction_enabled")
         private val CLOUD_ASR_BASE_URL = stringPreferencesKey("cloud_asr_base_url")
         private val CLOUD_ASR_API_KEY = stringPreferencesKey("cloud_asr_api_key_enc")
         private val CLOUD_ASR_MODEL = stringPreferencesKey("cloud_asr_model")

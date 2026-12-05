@@ -3,23 +3,37 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import io.github.ztfang.eye.domain.model.AiBackend
 import io.github.ztfang.eye.domain.model.CloudTranslationProvider
 import io.github.ztfang.eye.domain.model.DisplayMode
 import io.github.ztfang.eye.domain.model.DownloadProgress
+import io.github.ztfang.eye.domain.model.KnowledgeBaseStats
+import io.github.ztfang.eye.domain.model.KnowledgePack
+import io.github.ztfang.eye.domain.model.ImportedDocument
+import io.github.ztfang.eye.domain.model.LocalLlmModel
 import io.github.ztfang.eye.domain.model.ModelCatalog
 import io.github.ztfang.eye.domain.model.ModelState
 import io.github.ztfang.eye.domain.model.SherpaOnnxModel
 import io.github.ztfang.eye.domain.model.TranslationEngine
+import io.github.ztfang.eye.domain.repository.LocalAiRepository
 import io.github.ztfang.eye.domain.repository.SettingsRepository
+import io.github.ztfang.eye.domain.engine.qa.LectureKnowledgeBase
 import io.github.ztfang.eye.domain.usecase.model.ModelManagementUseCase
 import io.github.ztfang.eye.engine.ModelPreparer
+import io.github.ztfang.eye.engine.qa.LocalLlmRuntime
+import io.github.ztfang.eye.engine.qa.LocalLlmRuntimeState
 import io.github.ztfang.eye.engine.translation.llm.LLMClient
 import io.github.ztfang.eye.engine.translation.llm.LLMProvider
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
@@ -31,6 +45,9 @@ class SettingsViewModel
         private val modelManagementUseCase: ModelManagementUseCase,
         private val modelPreparer: ModelPreparer,
         private val llmClient: LLMClient,
+        private val localAiRepository: LocalAiRepository,
+        private val knowledgeBase: LectureKnowledgeBase,
+        private val localLlmRuntime: LocalLlmRuntime,
     ) : ViewModel() {
         val displayMode: Flow<DisplayMode> = settingsRepository.displayMode
         val sourceLanguage: Flow<String> = settingsRepository.sourceLanguage
@@ -56,6 +73,236 @@ class SettingsViewModel
         val keepAudioByDefault: Flow<Boolean> = settingsRepository.keepAudioByDefault
         val showOnboarding: Flow<Boolean> = settingsRepository.showOnboarding
         val interfaceLanguage: Flow<String> = settingsRepository.interfaceLanguage
+
+        // ==================== 本地 AI（离线答题） ====================
+        val aiBackend: Flow<AiBackend> = settingsRepository.aiBackend
+        val localLlmModelId: Flow<String> = settingsRepository.localLlmModelId
+        val localCloudFallbackEnabled: Flow<Boolean> = settingsRepository.localCloudFallbackEnabled
+        val localFallbackThreshold: Flow<Float> = settingsRepository.localFallbackThreshold
+        val localAsrCorrectionEnabled: Flow<Boolean> = settingsRepository.localAsrCorrectionEnabled
+        val isLlmConfigReady: Flow<Boolean> = settingsRepository.isLlmConfigReady
+        val localLlmStates: StateFlow<Map<String, io.github.ztfang.eye.domain.repository.LocalAssetState>> =
+            localAiRepository
+                .observeLlmModels()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+        val knowledgePackStates: StateFlow<Map<String, io.github.ztfang.eye.domain.repository.LocalAssetState>> =
+            localAiRepository
+                .observeKnowledgePacks()
+                .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+        val localRuntimeState: StateFlow<LocalLlmRuntimeState> = localLlmRuntime.state
+        private val _knowledgeStats = MutableStateFlow(KnowledgeBaseStats())
+        val knowledgeStats: StateFlow<KnowledgeBaseStats> = _knowledgeStats.asStateFlow()
+        private val _importedDocs = MutableStateFlow<List<ImportedDocument>>(emptyList())
+        val importedDocs: StateFlow<List<ImportedDocument>> = _importedDocs.asStateFlow()
+        private val _localAiMessage = MutableStateFlow<String?>(null)
+        val localAiMessage: StateFlow<String?> = _localAiMessage.asStateFlow()
+
+        init {
+            refreshKnowledgeStats()
+        }
+
+        fun selectAiBackend(backend: AiBackend) {
+            viewModelScope.launch {
+                settingsRepository.setAiBackend(backend)
+                if (backend == AiBackend.LOCAL) {
+                    prepareSelectedModelIfNeeded()
+                }
+            }
+        }
+
+        fun selectLocalLlmModel(id: String) {
+            viewModelScope.launch {
+                settingsRepository.setLocalLlmModelId(id)
+                if (settingsRepository.aiBackend.first() == AiBackend.LOCAL) {
+                    prepareSelectedModelIfNeeded()
+                }
+            }
+        }
+
+        fun setLocalCloudFallbackEnabled(enabled: Boolean) {
+            viewModelScope.launch { settingsRepository.setLocalCloudFallbackEnabled(enabled) }
+        }
+
+        fun setLocalFallbackThreshold(value: Float) {
+            viewModelScope.launch { settingsRepository.setLocalFallbackThreshold(value) }
+        }
+
+        fun setLocalAsrCorrectionEnabled(enabled: Boolean) {
+            viewModelScope.launch { settingsRepository.setLocalAsrCorrectionEnabled(enabled) }
+        }
+
+        /** 引导页一键本地模式：模型档位和来源一起写，写完再回调跳转，避免竞态。 */
+        fun useLocalDefault(onReady: () -> Unit) {
+            viewModelScope.launch {
+                settingsRepository.setLocalLlmModelId(LocalLlmModel.DEFAULT.id)
+                settingsRepository.setAiBackend(AiBackend.LOCAL)
+                onReady()
+                // 引导页跳转后 ViewModel 可能被销毁，但模型复制要跑完；
+                // 用 NonCancellable 保证 1.1GB 资产复制不会半途而废。
+                withContext(NonCancellable) { prepareSelectedModelIfNeeded() }
+            }
+        }
+
+        /** 用户在模型卡片上点「启用」/「下载」。内置模型复制 assets，3B 走网络。 */
+        fun prepareLocalModel(id: String) {
+            viewModelScope.launch {
+                val model = LocalLlmModel.fromId(id)
+                _localAiMessage.value =
+                    if (model.bundled) "正在启用内置模型 ${model.shortName}…" else "正在下载 ${model.displayName}…"
+                val result =
+                    if (model.bundled &&
+                        localAiRepository.llmModelPath(id) == null
+                    ) {
+                        localAiRepository.ensureBundledModel(model)
+                    } else if (localAiRepository.llmModelPath(id) != null) {
+                        Result.success(localAiRepository.llmModelPath(id)!!)
+                    } else {
+                        localAiRepository.downloadLlmModel(model)
+                    }
+                result
+                    .onSuccess {
+                        settingsRepository.setLocalLlmModelId(id)
+                        _localAiMessage.value = "${model.shortName} 已就绪，可以把 AI 来源切到「本地模型」了"
+                    }.onFailure {
+                        _localAiMessage.value = "准备失败：${it.message ?: "未知错误"}"
+                    }
+                refreshKnowledgeStats()
+            }
+        }
+
+        fun cancelLocalModel(id: String) {
+            localAiRepository.cancel(id)
+        }
+
+        fun deleteLocalModel(id: String) {
+            viewModelScope.launch {
+                localLlmRuntime.release()
+                localAiRepository.deleteLlmModel(id)
+                _localAiMessage.value = "已删除 ${LocalLlmModel.fromId(id).shortName}，释放手机空间"
+            }
+        }
+
+        fun unloadLocalModel() {
+            viewModelScope.launch {
+                localLlmRuntime.release()
+                _localAiMessage.value = "已从内存卸载本地模型"
+            }
+        }
+
+        /** 设置页“测试”：真正加载一次模型并生成一句话，方便装完后立刻确认能不能跑。 */
+        fun testLocalModel() {
+            viewModelScope.launch {
+                if (!localLlmRuntime.isSupported) {
+                    _localAiMessage.value = "当前设备不支持本地模型（需要 Android 9+ 且 arm64）"
+                    return@launch
+                }
+                val id = settingsRepository.localLlmModelId.first()
+                val model = LocalLlmModel.fromId(id)
+                _localAiMessage.value = "正在加载 ${model.shortName} 并测试…"
+                val path =
+                    localAiRepository.llmModelPath(id)
+                        ?: if (model.bundled) {
+                            localAiRepository.ensureBundledModel(model).getOrElse {
+                                _localAiMessage.value = "启用失败：${it.message ?: "未知错误"}"
+                                return@launch
+                            }
+                        } else {
+                            _localAiMessage.value = "${model.displayName} 尚未下载，请先在卡片上点「下载」"
+                            return@launch
+                        }
+                val started = System.currentTimeMillis()
+                localLlmRuntime
+                    .generate(
+                        modelId = id,
+                        modelPath = path,
+                        systemPrompt = "你是本地模型自检助手，只输出简短结果。",
+                        userPrompt = "请只回答四个字：本地正常",
+                        maxTokens = 24,
+                    ).onSuccess {
+                        val cost = System.currentTimeMillis() - started
+                        _localAiMessage.value = "测试通过（${cost}ms）：${it.take(40)}"
+                    }.onFailure {
+                        _localAiMessage.value = "测试失败：${it.message ?: "未知错误"}"
+                    }
+            }
+        }
+
+        fun downloadKnowledgePack(id: String) {
+            viewModelScope.launch {
+                val pack = KnowledgePack.fromId(id) ?: return@launch
+                _localAiMessage.value = "正在下载「${pack.displayName}」…"
+                localAiRepository
+                    .downloadKnowledgePack(pack)
+                    .onSuccess {
+                        knowledgeBase.reloadPacks()
+                        refreshKnowledgeStats()
+                        _localAiMessage.value = "「${pack.displayName}」已加入知识库"
+                    }.onFailure {
+                        _localAiMessage.value = "知识包下载失败：${it.message ?: "未知错误"}"
+                    }
+            }
+        }
+
+        fun deleteKnowledgePack(id: String) {
+            viewModelScope.launch {
+                localAiRepository.deleteKnowledgePack(id)
+                knowledgeBase.reloadPacks()
+                refreshKnowledgeStats()
+                _localAiMessage.value = "已移除扩展知识包"
+            }
+        }
+
+        fun importKnowledgeText(name: String, content: String) {
+            viewModelScope.launch {
+                knowledgeBase
+                    .importText(name, content)
+                    .onSuccess {
+                        refreshKnowledgeStats()
+                        _localAiMessage.value = "已导入「${name}」，本堂课及之后都能检索"
+                    }.onFailure {
+                        _localAiMessage.value = "导入失败：${it.message ?: "未知错误"}"
+                    }
+            }
+        }
+
+        fun deleteImportedDocument(name: String) {
+            viewModelScope.launch {
+                knowledgeBase.deleteImported(name)
+                refreshKnowledgeStats()
+            }
+        }
+
+        fun reportLocalAiMessage(message: String) {
+            _localAiMessage.value = message
+        }
+
+        fun refreshKnowledgeStats() {
+            viewModelScope.launch {
+                runCatching { knowledgeBase.stats() }
+                    .onSuccess { _knowledgeStats.value = it }
+                runCatching { knowledgeBase.listImported() }
+                    .onSuccess { _importedDocs.value = it }
+            }
+        }
+
+        private suspend fun prepareSelectedModelIfNeeded() {
+            if (!localLlmRuntime.isSupported) {
+                _localAiMessage.value = "当前设备不支持本地模型（需要 Android 9+ 且 arm64）"
+                return
+            }
+            val id = settingsRepository.localLlmModelId.first()
+            if (localAiRepository.llmModelPath(id) != null) return
+            val model = LocalLlmModel.fromId(id)
+            if (!model.bundled) {
+                _localAiMessage.value = "${model.displayName} 尚未下载，请在下方模型卡片点「下载」"
+                return
+            }
+            _localAiMessage.value = "首次使用，正在从安装包启用 ${model.shortName}…"
+            localAiRepository
+                .ensureBundledModel(model)
+                .onSuccess { _localAiMessage.value = "${model.shortName} 已就绪" }
+                .onFailure { _localAiMessage.value = "内置模型启用失败：${it.message}" }
+        }
 
         val allModels: Flow<List<ModelState>> =
             modelManagementUseCase

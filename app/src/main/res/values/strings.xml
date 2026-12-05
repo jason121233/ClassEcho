@@ -2,9 +2,8 @@
     <string name="app_name">课堂回声</string>
     <string name="app_tagline">实时字幕 · 课堂答题 · 课后总结</string>
 
-    <!-- 底部导航 -->
-    <string name="tab_subtitle">首页</string>
-    <string name="tab_sessions">课堂</string>
+    <!-- 底部导航（助手页改由首页右上角进入，不再是 Tab） -->
+    <string name="tab_subtitle">课堂</string>
     <string name="tab_assistant">助手</string>
     <string name="tab_settings">设置</string>
 
@@ -79,8 +78,8 @@
     <string name="settings_screen_title">设置</string>
     <string name="settings_screen_subtitle">个性化与引擎配置</string>
     <string name="settings_row_interface_language">界面语言</string>
-    <string name="settings_row_local">模型下载</string>
-    <string name="settings_row_api">AI 翻译</string>
+    <string name="settings_row_local">本地模型</string>
+    <string name="settings_row_api">API 与模型</string>
     <string name="settings_row_cloud">云端翻译</string>
     <string name="settings_row_cloud_asr">云端语音识别</string>
     <string name="settings_row_history">历史记录</string>
@@ -162,6 +161,8 @@
     <string name="local_model_action_cancel">取消</string>
     <string name="local_model_huggingface_tip">中英文模型走 ModelScope（国内源）；孟加拉语与多语种模型需访问 HuggingFace，请检查网络环境</string>
     <string name="local_model_x_asr_name">中英文</string>
+    <string name="local_model_firered_name">FireRed 高精度</string>
+    <string name="local_model_subtitle_firered">中文 + 20 种方言（含四川话）；句末定稿，约 740MB</string>
     <string name="local_model_nemotron_name">多语种(26)</string>
     <string name="local_model_subtitle_x_asr">中英文识别</string>
     <string name="local_model_subtitle_nemotron">其余 26 种语言</string>
@@ -313,3 +314,4 @@
     <string name="lang_zh">简体中文</string>
     <string name="lang_en">English</string>
 </resources>
+

@@ -24,6 +24,7 @@ hilt = "2.58"
 ksp = "2.3.9"
 vosk-android = "0.3.75"
 room = "2.7.0"
+llamaAndroid = "6.0.0"
 detekt = "1.23.7"
 ktlint = "12.1.1"
 
@@ -64,6 +65,7 @@ vosk-android = { group = "com.alphacephei", name = "vosk-android", version.ref =
 room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+llama-android = { group = "net.ladenthin", name = "llama-android", version.ref = "llamaAndroid" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

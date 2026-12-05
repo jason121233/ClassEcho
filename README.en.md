@@ -4,7 +4,7 @@
 
 ClassEcho is a classroom assistant for Android. It records the lecture, runs offline speech recognition on the device, scrolls live subtitles, and can optionally call a model provider that **you** choose and pay for. The source is public, but **commercial use is not permitted**.
 
-> Current version: **v1.5.8** (versionCode 19)  
+> Current version: **v1.7.0** (versionCode 22)  
 > Download: [GitHub Releases](https://github.com/jason121233/ClassEcho/releases/latest)  
 > License: [PolyForm Noncommercial 1.0.0](LICENSE) — source-available, not OSI open source
 
@@ -14,14 +14,17 @@ ClassEcho is a classroom assistant for Android. It records the lecture, runs off
 - **Offline ASR** — sherpa-onnx streaming Zipformer for Chinese/English; Nemotron 3.5 for 26 languages; Vosk fallback for smaller languages. Audio stays on device for recognition.
 - **VAD and endpointing** — tolerates natural pauses; 1.5 s pre-roll on resume; 1.8 s endpoint; 30 s max utterance.
 - **Lecture recording** — AAC, 64 kbps default / 128 kbps optional, 10-minute segments merged into m4a.
-- **Live translation** — ML Kit on-device, cloud APIs (DeepL / Google / Azure / Baidu / Papago), or your own LLM.
+- **Live translation** — choose on-device ML Kit, a cloud translation API (DeepL / Google / Azure / Baidu / Papago), or your own LLM when starting a class.
 - **Automatic Q&A** — local question detection plus an LLM; keeps the last 14 lines / 1800 characters of context so follow-up questions such as “它一共包括哪几个阶段？” work.
-- **Post-class tools** — cloud re-transcription, Map-Reduce summary, Markdown export, course list/detail, delete recording or course.
+- **Local ASR correction** — after a sentence is finalized, the loaded Qwen model fixes homophones, terminology, missing/extra characters, and punctuation using the previous lines as context; raw ASR is shown first and the corrected sentence replaces it, then feeds translation and Q&A context.
+- **Post-class tools** — cloud re-transcription, Map-Reduce summary with an explicit local/cloud choice, Markdown export, course list/detail, delete recording or course.
 - **Local-first** — no developer-operated cloud relay, no telemetry; API keys are encrypted locally with Android Keystore + AES-256/GCM.
 
 ## Install
 
-Requirements: Android 7.0+ (API 24), arm64-v8a or armeabi-v7a, about 933 MB for the APK.
+Requirements: Android 7.0+ (API 24), arm64-v8a or armeabi-v7a, about 933 MB for the standard APK.
+
+For the offline build with bundled Qwen2.5-0.5B/1.5B models, local ASR correction, on-device translation/summary choices, and 26 optional subject knowledge packs, use `ClassEcho-local-ai-v1.7.0.apk` (about 2.45 GiB). The standard APK remains v1.5.8.
 
 1. Download `ClassEcho-v1.5.8.apk` from Releases.
 2. Allow installation from the file manager if Android asks.

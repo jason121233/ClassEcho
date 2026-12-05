@@ -51,6 +51,10 @@ dependencies {
     implementation(libs.hilt.android)
     // Vosk ASR engine（AAR 自带 libvosk.so，含 armeabi-v7a/arm64-v8a）
     implementation(libs.vosk.android)
+    // 本地 LLM：java-llama.cpp 的 Android AAR（GGUF/JNI，arm64-v8a + x86_64）
+    // 注意：AAR 的 minSdk 为 28，app 通过 tools:overrideLibrary 保持 minSdk 24，
+    // 运行时必须在 SDK>=28 且 arm64 设备上才允许加载（见 LocalLlmRuntime）。
+    implementation(libs.llama.android)
     // Sherpa-ONNX ASR engine：不使用 AAR，native 库以二进制形式直接提交在仓库里 ——
     //   engine/src/main/jniLibs/arm64-v8a/libsherpa-onnx-jni.so
     //   engine/src/main/jniLibs/arm64-v8a/libonnxruntime.so

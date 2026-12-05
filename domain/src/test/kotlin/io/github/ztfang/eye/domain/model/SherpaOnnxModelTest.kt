@@ -64,8 +64,19 @@ class SherpaOnnxModelTest {
     }
 
     @Test
-    fun `getAll returns exactly 3 models`() {
-        assertEquals(3, SherpaOnnxModel.getAll().size)
+    fun `getAll returns exactly 4 models`() {
+        assertEquals(4, SherpaOnnxModel.getAll().size)
+    }
+
+    @Test
+    fun `FireRed offline model metadata is consistent`() {
+        val model = SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8
+        assertTrue(model.offline)
+        assertEquals("model.int8.onnx", model.encoderFile)
+        assertEquals("tokens.txt", model.tokensFile)
+        assertEquals(2, model.files?.size)
+        assertTrue(model.sizeBytes > 700L * 1024 * 1024)
+        assertEquals(model, SherpaOnnxModel.fromModelId(model.modelId))
     }
 
     @Test

@@ -22,6 +22,7 @@ import io.github.ztfang.eye.domain.model.AsrRoutingTable
 import io.github.ztfang.eye.domain.model.DisplayMode
 import io.github.ztfang.eye.domain.model.ModelState
 import io.github.ztfang.eye.domain.model.ModelStatus
+import io.github.ztfang.eye.domain.model.SessionConfig
 import io.github.ztfang.eye.domain.model.SherpaOnnxModel
 import io.github.ztfang.eye.domain.model.SubtitleLine
 import io.github.ztfang.eye.domain.model.SubtitleState
@@ -32,15 +33,18 @@ import io.github.ztfang.eye.domain.repository.SettingsRepository
 import io.github.ztfang.eye.domain.usecase.translation.TranslateUseCase
 import io.github.ztfang.eye.engine.ModelPreparer
 import io.github.ztfang.eye.engine.TranslationPrepPhase
+import io.github.ztfang.eye.engine.asr.LocalAsrCorrector
 import io.github.ztfang.eye.engine.asr.SherpaOnnxAsrEngine
 import io.github.ztfang.eye.engine.asr.VoskAsrEngine
 import io.github.ztfang.eye.engine.asr.VoskLanguageMap
 import io.github.ztfang.eye.engine.translation.TranslationPrepException
 import io.github.ztfang.eye.engine.translation.TranslationPrepFailureKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,7 +59,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -70,6 +76,7 @@ class SubtitleManager
         private val vadEngine: VADEngine,
         private val voskAsrEngine: VoskAsrEngine,
         private val sherpaOnnxAsrEngine: SherpaOnnxAsrEngine,
+        private val asrCorrector: LocalAsrCorrector,
         private val modelPreparer: ModelPreparer,
         private val llmClient: io.github.ztfang.eye.engine.translation.llm.LLMClient,
         private val modelRepository: io.github.ztfang.eye.domain.repository.ModelRepository,
@@ -80,6 +87,19 @@ class SubtitleManager
             get() = sessionManager
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+        // ==================== 成句校对队列 ====================
+        // 这三个字段必须在 init 之前初始化：init 里立刻 launch 了一个消费协程，
+        // 而 Kotlin 的属性按声明顺序初始化。旧实现把它们声明在 1300 行开外，
+        // 消费协程启动时 Channel 还是 null → 应用冷启动必崩（NPE on Channel.iterator）。
+        private val asrCorrectionQueue = Channel<PendingAsrCorrection>(capacity = 6)
+
+        /** 停止/切语言/新课堂时递增，让在途校对结果不能写进下一场会话。 */
+        @Volatile
+        private var asrCorrectionEpoch = 0L
+
+        /** 队列中尚未提交的校对数量，停止课堂前短暂等待，避免最后一两句只留在屏幕上。 */
+        private val asrCorrectionsPending = AtomicInteger(0)
 
         private val _subtitleState = MutableStateFlow(SubtitleState())
         val subtitleState: StateFlow<SubtitleState> = _subtitleState.asStateFlow()
@@ -308,12 +328,7 @@ class SubtitleManager
                             runCatching {
                                 dir.listFiles()?.joinToString(limit = 5) { f -> "${f.name}(${f.length()})" }
                             }.getOrDefault("<list_dir_err>")
-                        val key =
-                            when (engine) {
-                                AsrEngineType.SHERPA_ONNX -> "SHERPA_ONNX_ASR_${SherpaOnnxModel.X_ASR_ZH_EN_960MS.modelId}"
-                                AsrEngineType.SHERPA_ONNX_BN -> "SHERPA_ONNX_ASR_${SherpaOnnxModel.BN_VOSK_2026_02_09.modelId}"
-                                AsrEngineType.SHERPA_ONNX_NEMOTRON -> "SHERPA_ONNX_ASR_${SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8.modelId}"
-                            }
+                        val key = "SHERPA_ONNX_ASR_$modelId"
                         val byRepoPath = modelRepository.getModelPath(key)
                         details =
                             buildString {
@@ -333,8 +348,8 @@ class SubtitleManager
          * 引擎映射复用 [resolveAsrEngine]，保证提示的模型与运行时实际加载的一致。
          */
         private fun requiredModelInfo(languageCode: String): Pair<String, Long> {
-            val route = AsrRoutingTable.forLanguage(languageCode)
-            val sherpa = route.modelId?.let { SherpaOnnxModel.fromModelId(it) }
+            val modelId = resolveSherpaModelId(languageCode)
+            val sherpa = modelId?.let { SherpaOnnxModel.fromModelId(it) }
             return if (sherpa != null) {
                 sherpa.displayName to sherpa.sizeBytes
             } else {
@@ -383,8 +398,23 @@ class SubtitleManager
             return eng
         }
 
-        /** 解析 Sherpa-ONNX 模型 ID：zh/en→X-ASR, bn→BN Vosk, Nemotron 语种→Nemotron 3.5, 其他→null(Vosk) */
-        private fun resolveSherpaModelId(languageCode: String): String? = AsrRoutingTable.modelIdFor(languageCode)
+        /**
+         * 解析 Sherpa-ONNX 模型 ID。
+         * zh/en：会话配置选「高精度离线」且 FireRed 已下载时用 FireRed，否则 X-ASR；
+         * bn→BN Vosk；Nemotron 语种→Nemotron 3.5；其他→null(Vosk)。
+         */
+        private fun resolveSherpaModelId(languageCode: String): String? {
+            val defaultModelId = AsrRoutingTable.modelIdFor(languageCode)
+            // FireRed 中文/方言强、英文混说弱：只给中文课用；英文课继续 X-ASR
+            if (languageCode != "zh") return defaultModelId
+            // 只有课堂会话内才启用高精度档；助手语音输入/悬浮字幕仍走低延迟 X-ASR
+            if (isInputMode) return defaultModelId
+            if (!sessionManager.isActive()) return defaultModelId
+            if (sessionManager.config.value.asrModel != SessionConfig.ASR_FIRE_RED) return defaultModelId
+            val fireRedId = SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8.modelId
+            // 未下载时静默回退 X-ASR，避免课堂因缺模型直接起不来
+            return if (modelPreparer.isSherpaOnnxAsrReady(fireRedId)) fireRedId else defaultModelId
+        }
 
         /**
          * Nemotron per-stream language 代码：sherpa-onnx 接受 ISO 639-1 bare code（'en'/'ja'/'auto'），
@@ -547,6 +577,20 @@ class SubtitleManager
                 }
             }
             setupAsrFlowListeners()
+            scope.launch {
+                settingsRepository.localAsrCorrectionEnabled.collect { enabled ->
+                    asrCorrectionEnabled = enabled
+                }
+            }
+            scope.launch(Dispatchers.Default) {
+                for (pending in asrCorrectionQueue) {
+                    if (pending.epoch != asrCorrectionEpoch) {
+                        asrCorrectionsPending.decrementAndGet()
+                        continue
+                    }
+                    processAsrCorrection(pending)
+                }
+            }
             observeModelDownloads()
         }
 
@@ -965,13 +1009,18 @@ class SubtitleManager
             }
             recentRowTexts.addLast(rowText)
             if (recentRowTexts.size > RECENT_ROWS_MEMORY) recentRowTexts.removeFirst()
-            historyLines.add(
+            val correctionContext =
+                historyLines
+                    .takeLast(3)
+                    .map { it.sourceText.trim() }
+                    .filter { it.isNotBlank() }
+            val line =
                 SubtitleLine(
                     sourceText = rowText,
                     translatedText = "",
                     subtitleType = SubtitleType.FINAL,
-                ),
-            )
+                )
+            historyLines.add(line)
             // 历史保留到 10 条：收口瞬间屏幕行数不回跳
             if (historyLines.size > MAX_HISTORY_LINES) {
                 historyLines.removeAt(0)
@@ -985,13 +1034,114 @@ class SubtitleManager
             partialTranslationVersion.incrementAndGet()
             lastEmittedAnchor = rowText.split(" ").filter { it.isNotBlank() }.takeLast(4).joinToString(" ")
             if (BuildConfig.DEBUG) Log.d(LOG_TAG, "emitRow: \"$rowText\"，历史行数=${historyLines.size}")
-            // 课堂会话：每收口一整句就追加实时稿并触发答题（处理层开关在 SessionManager 内判断）
-            sessionManager.onFinalRow(rowText)
-            translate(rowText)
+            // 先上屏原始 ASR；本地模型校对完成后替换这一行，并把校对后的句子交给
+            // 课堂上下文/答题/翻译，避免问答基于错别字。
+            enqueueAsrCorrection(line, rowText, correctionContext)
+        }
+
+        /**
+         * 把成句送入本地校对队列；关闭纠错或队列积压时直接提交原文。
+         *
+         * 队列容量 6：正常一句话的推理 1–3 秒，6 句已经能覆盖一次较长停顿前的
+         * 缓冲；再堆积说明模型追不上语速，继续排队只会让 QA 越来越晚。
+         */
+        private fun enqueueAsrCorrection(
+            line: SubtitleLine,
+            rawText: String,
+            context: List<String>,
+        ) {
+            if (!asrCorrectionEnabled) {
+                commitAsrRow(rawText)
+                return
+            }
+            asrCorrectionsPending.incrementAndGet()
+            val queued =
+                asrCorrectionQueue.trySend(
+                    PendingAsrCorrection(
+                        line = line,
+                        rawText = rawText,
+                        context = context,
+                        epoch = asrCorrectionEpoch,
+                    ),
+                )
+            if (queued.isFailure) {
+                asrCorrectionsPending.decrementAndGet()
+                if (BuildConfig.DEBUG) Log.d(LOG_TAG, "emitRow: 校对队列已满，直接提交原文 \"$rawText\"")
+                commitAsrRow(rawText)
+            }
+        }
+
+        /** 单消费者：串行校对，保证历史行、翻译、问答上下文的顺序一致。 */
+        private suspend fun processAsrCorrection(pending: PendingAsrCorrection) {
+            try {
+                val raw = pending.rawText
+                val corrected =
+                    if (!asrCorrectionEnabled) {
+                        raw
+                    } else {
+                        try {
+                            withTimeoutOrNull(ASR_CORRECTION_TIMEOUT_MS) {
+                                asrCorrector.correct(raw, pending.context).getOrDefault(raw)
+                            } ?: raw
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(LOG_TAG, "本地字幕纠错失败，保留原文：${e.message}")
+                            raw
+                        }
+                    }
+                withContext(Dispatchers.Main.immediate) {
+                    if (pending.epoch != asrCorrectionEpoch) return@withContext
+                    if (corrected != raw) {
+                        applyCorrectedText(pending, corrected)
+                    }
+                    commitAsrRow(corrected)
+                }
+            } finally {
+                asrCorrectionsPending.decrementAndGet()
+            }
+        }
+
+        /** 把校对结果写回历史行和当前显示副本；找不到行（已被 10 行窗口裁掉）时只提交文本。 */
+        private fun applyCorrectedText(
+            pending: PendingAsrCorrection,
+            corrected: String,
+        ) {
+            val historyIndex =
+                historyLines.indexOfFirst { it === pending.line }
+                    .takeIf { it >= 0 }
+                    ?: historyLines.indexOfLast { it.sourceText == pending.rawText }
+            if (historyIndex >= 0) {
+                historyLines[historyIndex] = historyLines[historyIndex].copy(sourceText = corrected)
+            }
+            val recentIndex = recentRowTexts.indexOf(pending.rawText)
+            if (recentIndex >= 0) recentRowTexts[recentIndex] = corrected
+
+            // buildDisplayLines 把 historyLines 的元素引用直接放进 lines，所以这里按引用替换；
+            // 同时兼容译文先回来、行被 copy 过一次的情况，再按原文兜底。
+            val current = _subtitleState.value
+            var patched = false
+            val lines =
+                current.lines.map { line ->
+                    if (line === pending.line || (!patched && line.sourceText == pending.rawText && line.subtitleType == SubtitleType.FINAL)) {
+                        patched = true
+                        line.copy(sourceText = corrected)
+                    } else {
+                        line
+                    }
+                }
+            _subtitleState.value = current.copy(lines = lines)
+            if (BuildConfig.DEBUG) Log.d(LOG_TAG, "本地字幕纠错: \"$pending.rawText\" → \"$corrected\"")
+        }
+
+        /** 课堂实时稿、答题上下文、翻译统一使用校对后的句子。 */
+        private fun commitAsrRow(text: String) {
+            sessionManager.onFinalRow(text)
+            translate(text)
         }
 
         /** 段结束时收尾当前草稿（有句号整句成行，没有就在逗号处切）。 */
-        private fun flushPendingDraft() {
+        private fun flushPendingDraft(emitTail: Boolean = false) {
             val pending = currentLineText().trim()
             // 引擎即将 reset：账目归零后按「段已结束」处理
             currentSourceBuffer.setLength(0)
@@ -1006,7 +1156,29 @@ class SubtitleManager
             }
             if (BuildConfig.DEBUG) Log.d(LOG_TAG, "flushPendingDraft: 草稿收尾 \"$pending\"")
             consumeSegmentText(pending, flushTail = true)
+            // 课堂结束/暂停时，最后半句没有句号会被当作“带到下一段”。
+            // 但课堂已经结束，没有下一段了 —— 旧实现就此丢掉最后一句话
+            // （详情页出现“1 分钟 0 句 / 没有实时稿”）。emitTail 时把它补成一行。
+            if (emitTail) {
+                val leftover = carryOverText.trim()
+                if (leftover.isNotEmpty()) {
+                    carryOverText = ""
+                    emitRow(leftover)
+                }
+            }
             resetSegmentState()
+        }
+
+        /** 结束课堂专用：把还没成句的草稿强制收成一行（含不到一个句号的半句）。 */
+        suspend fun commitPendingSentence() {
+            withContext(Dispatchers.Main.immediate) {
+                runCatching { flushPendingDraft(emitTail = true) }
+            }
+        }
+
+        /** 结束课堂专用：等本地校对队列落库，保证最后几句进入实时稿。 */
+        suspend fun awaitPendingCorrections(timeoutMs: Long = ASR_CORRECTION_STOP_WAIT_MS) {
+            awaitAsrCorrections(timeoutMs)
         }
 
         /** 段结束（引擎 final / resetStream）：段内计数归零，下一段从 0 开始。 */
@@ -1150,6 +1322,26 @@ class SubtitleManager
         /** 历史字幕行（已完成的句子），用于向上滚动查看历史 */
         private val historyLines = mutableListOf<SubtitleLine>()
 
+        /**
+         * 本地 LLM 字幕纠错队列。
+         *
+         * 只把「已经收口成句」的行送进模型；单消费者串行处理，保证问答上下文、
+         * 翻译和历史行的提交顺序与说话顺序一致。队列满时直接提交原始文本，
+         * 宁可少纠一句，也不让字幕/答题被模型拖垮。
+         */
+        private data class PendingAsrCorrection(
+            val line: SubtitleLine,
+            val rawText: String,
+            val context: List<String>,
+            val epoch: Long,
+        )
+
+        // 校对队列字段已上移到类顶部（见 asrCorrectionQueue），这里不再重复声明。
+
+        /** 由 DataStore 同步；默认开启，首次收集到用户设置前按开启处理。 */
+        @Volatile
+        private var asrCorrectionEnabled = true
+
         /** 滑动窗口 partial 翻译版本号，避免重复触发 partial 翻译 */
         private val partialTranslationVersion = AtomicLong(0)
 
@@ -1199,8 +1391,9 @@ class SubtitleManager
             unconfirmedLineSnapshot = currentPartialText
 
             // 老师只说一句就停住时，ASR 可能长期停在 partial、永远没有 final。
-            // 这里把当前整行交给会话管理器做静默防抖，像完整提问就提前答题。
-            if (!isFinal && currentLine.sourceText.isNotBlank()) {
+            // 本地模型已加载且纠错开启时，不用未校对的 partial 提前答题：等成句校对
+            // 完成后再答，避免把同音字错误当成问题。模型未加载时保持原来的提前答题。
+            if (!isFinal && currentLine.sourceText.isNotBlank() && (!asrCorrectionEnabled || !asrCorrector.isReady())) {
                 sessionManager.onPartialRow(currentLine.sourceText)
             }
         }
@@ -1273,6 +1466,8 @@ class SubtitleManager
             lastSegmentText = ""
             // 字幕被整体清空（停止/重新开始采集）：在途的 AI 流式译文不能再写回任何行
             translationEpoch.incrementAndGet()
+            // 在途的本地 LLM 校对也不能写进下一场会话
+            asrCorrectionEpoch++
         }
 
         /**
@@ -1360,10 +1555,12 @@ class SubtitleManager
             val epoch = translationEpoch.get()
 
             scope.launch {
-                val state = _subtitleState.value
                 if (text.isBlank()) return@launch
 
                 delay(TRANSLATE_DEBOUNCE_MS)
+                // 状态必须在防抖之后再读：用户在 400ms 内把引擎从云端切到本地时，
+                // 旧实现在入队瞬间就固定了引擎，仍会按云端发一次请求（可能产生费用）。
+                val state = _subtitleState.value
                 _isTranslating.value = true
 
                 // AI 引擎：统一走润色+翻译（X-ASR 已带标点时润色规则近似 no-op，Vosk 无标点时润色生效）
@@ -1605,6 +1802,9 @@ class SubtitleManager
         fun updateTranslationEngine(engine: TranslationEngine) {
             // 引擎切换诊断：确认点击是否到达 ViewModel
             Log.i(LOG_TAG, "updateTranslationEngine: $engine, current=${_subtitleState.value.engine}")
+            // 先同步更新内存状态，保证紧接着点“开始课堂”时 ModelPreparer 看到的是新引擎，
+            // 不会因为 DataStore collector 还没跑而按旧引擎预热模型。
+            _subtitleState.value = _subtitleState.value.copy(engine = engine)
             scope.launch { settingsRepository.setTranslationEngine(engine) }
         }
 
@@ -2433,40 +2633,64 @@ class SubtitleManager
                 }
         }
 
+        /** 停止课堂前给在途校对一个短暂窗口，避免最后一句没进实时稿。 */
+        private suspend fun awaitAsrCorrections(timeoutMs: Long) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (asrCorrectionsPending.get() > 0 && System.currentTimeMillis() < deadline) {
+                delay(50)
+            }
+        }
+
         fun stopAudioProcessing(clearSubtitle: Boolean = true) {
-            scope.launch(Dispatchers.IO) {
-                // 先发出取消信号，再等锁。
-                // 启动流程可能正在加载模型（持锁数秒），旧实现 tryLock 失败就退出，
-                // 既不收口半句，也没真正解除后续 startRecording，表现为“暂停后仍在录”。
-                audioStartCancelled = true
-                isRecording = false
-                audioMutex.withLock {
-                    audioProcessingJob?.cancel()
-                    // 翻译任务采用版本号管理，停止时递增版本号使在途结果失效
-                    translationVersion.incrementAndGet()
-                    val oldRecord = audioRecord
-                    audioRecord = null
-                    // 容错：未 start 状态下 stop/release 会抛 IllegalStateException
-                    runCatching { oldRecord?.stop() }
-                    runCatching { oldRecord?.release() }
-                    _vadState.value = VadState.LISTENING
-                    lastFinalTimeMs = 0L
-                    // 停止时默认清空字幕状态。课堂暂停传入 false：保留已上屏内容，
-                    // 只断开音频与识别，继续后从当前上下文接着显示。
-                    if (clearSubtitle) {
-                        scope.launch {
-                            clearSubtitleBuffers()
-                            _subtitleState.value = _subtitleState.value.copy(lines = emptyList())
-                            _isTranslating.value = false
-                        }
-                    } else {
-                        // 暂停：把当前未收口的草稿收成一行留在屏幕上，同时清空引擎内部缓冲，
-                        // 继续时不会把暂停前的半句和恢复后的新句粘在一起。
-                        withContext(Dispatchers.Main) { flushPendingDraft() }
+            scope.launch(Dispatchers.IO) { stopAudioProcessingInternal(clearSubtitle) }
+        }
+
+        /**
+         * 挂起版停止：结束课堂前必须先收口最后一句话再写库。
+         *
+         * 旧实现 stopAudioProcessing 只 `scope.launch` 就返回，finishSession 立刻在
+         * 另一个协程里快照 textBuffer，两者并发 → 最后一句话（还停在 partial 的草稿）
+         * 经常来不及成行，详情页出现「1 分钟 0 句」「没有实时稿」。
+         */
+        suspend fun stopAudioProcessingAndWait(clearSubtitle: Boolean = true) {
+            withContext(Dispatchers.IO) { stopAudioProcessingInternal(clearSubtitle) }
+        }
+
+        private suspend fun stopAudioProcessingInternal(clearSubtitle: Boolean) {
+            // 先发出取消信号，再等锁。
+            // 启动流程可能正在加载模型（持锁数秒），旧实现 tryLock 失败就退出，
+            // 既不收口半句，也没真正解除后续 startRecording，表现为“暂停后仍在录”。
+            audioStartCancelled = true
+            isRecording = false
+            audioMutex.withLock {
+                audioProcessingJob?.cancel()
+                // 翻译任务采用版本号管理，停止时递增版本号使在途结果失效
+                translationVersion.incrementAndGet()
+                val oldRecord = audioRecord
+                audioRecord = null
+                // 容错：未 start 状态下 stop/release 会抛 IllegalStateException
+                runCatching { oldRecord?.stop() }
+                runCatching { oldRecord?.release() }
+                _vadState.value = VadState.LISTENING
+                lastFinalTimeMs = 0L
+                // 停止时默认清空字幕状态。课堂暂停传入 false：保留已上屏内容，
+                // 只断开音频与识别，继续后从当前上下文接着显示。
+                if (clearSubtitle) {
+                    // 给已上屏句子的本地校对一个短暂收尾窗口；超时则清空并靠 epoch
+                    // 让在途结果失效，绝不把上一场课堂的文字写进下一场。
+                    awaitAsrCorrections(ASR_CORRECTION_STOP_WAIT_MS)
+                    withContext(Dispatchers.Main) {
+                        clearSubtitleBuffers()
+                        _subtitleState.value = _subtitleState.value.copy(lines = emptyList())
                         _isTranslating.value = false
                     }
-                    Log.i(LOG_TAG, "stopAudioProcessing: 音频采集已停止，clearSubtitle=$clearSubtitle")
+                } else {
+                    // 暂停：把当前未收口的草稿收成一行留在屏幕上，同时清空引擎内部缓冲，
+                    // 继续时不会把暂停前的半句和恢复后的新句粘在一起。
+                    withContext(Dispatchers.Main) { flushPendingDraft() }
+                    _isTranslating.value = false
                 }
+                Log.i(LOG_TAG, "stopAudioProcessing: 音频采集已停止，clearSubtitle=$clearSubtitle")
             }
         }
 
@@ -2647,6 +2871,17 @@ class SubtitleManager
 
             /** 最大字幕行数：最新 1 条 + 历史 9 条 */
             private const val MAX_HISTORY_LINES = 10
+
+            /**
+             * 单句本地校对超时。
+             *
+             * 超过这个时间还没返回就提交原始 ASR，宁可少纠一句，也不让翻译/答题
+             * 一直等本地模型。0.5B 正常 1–2s，1.5B 约 2–4s。
+             */
+            private const val ASR_CORRECTION_TIMEOUT_MS = 4_000L
+
+            /** 停止课堂时等待在途校对的额外时间；超过就直接清屏，避免退出卡顿。 */
+            private const val ASR_CORRECTION_STOP_WAIT_MS = 2_000L
 
             /** Partial 翻译滑动窗口步长（中文）：每增长 N 字触发一次预览翻译 */
             private const val PARTIAL_TRANSLATE_STEP_ZH = 5

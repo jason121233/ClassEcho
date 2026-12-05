@@ -2,6 +2,7 @@ package io.github.ztfang.eye.data.repository
 
 import io.github.ztfang.eye.domain.model.DenoiseMode
 import io.github.ztfang.eye.domain.model.SessionConfig
+import io.github.ztfang.eye.domain.model.TranslationEngine
 import org.json.JSONObject
 
 /** SessionConfig ↔ JSON。只用于持久化，不参与业务判断。 */
@@ -11,6 +12,7 @@ object SessionConfigCodec {
             .put("recordAudio", config.recordAudio)
             .put("transcribe", config.transcribe)
             .put("liveTranslation", config.liveTranslation)
+            .put("translationEngine", config.translationEngine.name)
             .put("liveQa", config.liveQa)
             .put("denoiseMode", config.denoiseMode.name)
             .put("asrModel", config.asrModel)
@@ -28,6 +30,9 @@ object SessionConfigCodec {
                 recordAudio = obj.optBoolean("recordAudio", true),
                 transcribe = obj.optBoolean("transcribe", true),
                 liveTranslation = obj.optBoolean("liveTranslation", false),
+                translationEngine =
+                    runCatching { TranslationEngine.valueOf(obj.optString("translationEngine", "LOCAL")) }
+                        .getOrDefault(TranslationEngine.LOCAL),
                 liveQa = obj.optBoolean("liveQa", true),
                 denoiseMode =
                     runCatching { DenoiseMode.valueOf(obj.optString("denoiseMode", "OFF")) }

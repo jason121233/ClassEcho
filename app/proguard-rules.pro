@@ -19,6 +19,14 @@
 # JNI 相关 - 绝对不能混淆（类名/包名/字段名被 C++ 硬编码引用）
 # ==============================
 
+# llama.cpp AAR：Java 层通过 JNI 调 native，类名与方法签名不能混淆
+-keep class net.ladenthin.llama.** { *; }
+-keepclassmembers class net.ladenthin.llama.** {
+    <fields>;
+    <methods>;
+}
+-dontwarn net.ladenthin.llama.**
+
 # Sherpa-ONNX JNI 接口层（native 方法 + C++ 反射填充字段的数据类）
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -keepclassmembers class com.k2fsa.sherpa.onnx.** {

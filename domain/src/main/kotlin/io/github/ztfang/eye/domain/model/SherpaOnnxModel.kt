@@ -9,6 +9,10 @@ private const val X_ASR_MODELSCOPE_BASE =
 private const val NEMOTRON_HF_BASE =
     "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-320ms-int8-2026-06-11/resolve/main/"
 
+/** FireRedASR2-CTC 模型 hf-mirror 直链前缀（国内可直连） */
+private const val FIRE_RED_HF_MIRROR_BASE =
+    "https://hf-mirror.com/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25/resolve/main/"
+
 /** Sherpa-ONNX 流式 ASR 模型枚举；文件结构：encoder/decoder/joiner.onnx + tokens.txt */
 enum class SherpaOnnxModel(
     val modelId: String,
@@ -22,6 +26,8 @@ enum class SherpaOnnxModel(
     val sizeBytes: Long,
     val modelType: String,
     val files: List<ModelFileSpec>? = null, // 非空时优先于 downloadUrl
+    /** 非流式（OfflineRecognizer）模型：单文件 + tokens，按句解码 */
+    val offline: Boolean = false,
 ) {
     /**
      * X-ASR-zh-en 960ms 流式模型 int8 版（统一模型，精确/AI 模式均用）。
@@ -134,6 +140,39 @@ enum class SherpaOnnxModel(
                     relativePath = "tokens.txt",
                     url = NEMOTRON_HF_BASE + "tokens.txt",
                     sizeBytes = 131_440L, // 实测远端精确大小（旧估算 131KB≈134,144 不准）
+                ),
+            ),
+    ),
+
+    /**
+     * FireRedASR2-CTC int8 高精度离线模型（非流式，按句解码）。
+     * 普通话 CER 3.05%（同源 AED 口径）、20+ 方言（含四川话/粤语），CPU 上快。
+     * 单文件 model.int8.onnx（约 740MB）+ tokens.txt；来源 k2-fsa 官方导出，Apache-2.0。
+     */
+    FIRE_RED_ASR2_CTC_INT8(
+        modelId = "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25",
+        displayName = "高精度中英",
+        languageCode = "zh-en",
+        encoderFile = "model.int8.onnx",
+        decoderFile = "", // 离线单文件模型无 decoder/joiner
+        joinerFile = "",
+        tokensFile = "tokens.txt",
+        downloadUrl = "",
+        sizeBytes = 775_861_420L + 79_172L,
+        modelType = "fire-red-asr-ctc",
+        offline = true,
+        files =
+            listOf(
+                // hf-mirror 国内直连；HuggingFace 原始仓库同名
+                ModelFileSpec(
+                    relativePath = "model.int8.onnx",
+                    url = FIRE_RED_HF_MIRROR_BASE + "model.int8.onnx",
+                    sizeBytes = 775_861_420L, // HEAD 实测 2026-12-05
+                ),
+                ModelFileSpec(
+                    relativePath = "tokens.txt",
+                    url = FIRE_RED_HF_MIRROR_BASE + "tokens.txt",
+                    sizeBytes = 79_172L,
                 ),
             ),
     ),

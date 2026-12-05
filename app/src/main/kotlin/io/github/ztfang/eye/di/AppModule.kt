@@ -10,12 +10,14 @@ import dagger.hilt.components.SingletonComponent
 import io.github.ztfang.eye.data.local.database.AppDatabase
 import io.github.ztfang.eye.data.local.datastore.SettingsDataStore
 import io.github.ztfang.eye.data.repository.HistoryRepositoryImpl
+import io.github.ztfang.eye.data.repository.LocalAiRepositoryImpl
 import io.github.ztfang.eye.data.repository.ModelRepositoryImpl
 import io.github.ztfang.eye.data.repository.SettingsRepositoryImpl
 import io.github.ztfang.eye.domain.engine.asr.AsrEngine
 import io.github.ztfang.eye.domain.engine.vad.VADEngine
 import io.github.ztfang.eye.domain.model.TranslationEngine
 import io.github.ztfang.eye.domain.repository.HistoryRepository
+import io.github.ztfang.eye.domain.repository.LocalAiRepository
 import io.github.ztfang.eye.domain.repository.ModelRepository
 import io.github.ztfang.eye.domain.repository.SettingsRepository
 import io.github.ztfang.eye.domain.usecase.translation.TranslateUseCase
@@ -48,6 +50,10 @@ object AppModule {
     fun provideModelRepository(
         @ApplicationContext context: Context,
     ): ModelRepository = ModelRepositoryImpl(context)
+
+    /** 提供本地 AI 文件仓库（GGUF 模型 + 扩展知识包） */
+    @Provides @Singleton
+    fun provideLocalAiRepository(impl: LocalAiRepositoryImpl): LocalAiRepository = impl
 
     /** 提供 SettingsRepository 单例，封装 DataStore 读写接口 */
     @Provides @Singleton
@@ -87,10 +93,16 @@ object AppModule {
         impl: io.github.ztfang.eye.data.repository.SessionRepositoryImpl,
     ): io.github.ztfang.eye.domain.repository.SessionRepository = impl
 
-    /** 提供提问判定 + 作答引擎（L3 LLM） */
+    /** 提供课堂本地知识库（内置基础条目 + 实时稿 + 导入资料 + 扩展包） */
+    @Provides @Singleton
+    fun provideLectureKnowledgeBase(
+        impl: io.github.ztfang.eye.engine.qa.LocalLectureKnowledgeBase,
+    ): io.github.ztfang.eye.domain.engine.qa.LectureKnowledgeBase = impl
+
+    /** 提供提问判定 + 作答引擎：按设置路由云端 / 本地模型 */
     @Provides @Singleton
     fun provideQuestionAnswerEngine(
-        impl: io.github.ztfang.eye.engine.qa.LlmQuestionAnswerEngine,
+        impl: io.github.ztfang.eye.engine.qa.AiBackendQuestionAnswerEngine,
     ): io.github.ztfang.eye.domain.engine.qa.QuestionAnswerEngine = impl
 
     /** 提供降噪引擎（当前版本为明确不可用的占位实现） */

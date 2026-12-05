@@ -2,6 +2,7 @@ package io.github.ztfang.eye.domain.usecase.qa
 
 import io.github.ztfang.eye.domain.engine.qa.QuestionAnswerEngine
 import io.github.ztfang.eye.domain.model.QaResult
+import io.github.ztfang.eye.domain.model.QaSource
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
@@ -61,7 +62,10 @@ class QuestionAnswerUseCase
 
                 val started = System.currentTimeMillis()
                 val result = engine.analyze(context = promptContext, utterance = clean).getOrThrow()
-                if (!result.isQuestion || result.confidence < MIN_CONFIDENCE) return null
+                if (!result.isQuestion) return null
+                // 云端仍用 0.4 过滤非提问；本地/云端补答的置信度是“答案把握”，
+                // 低分代表需要补答，不代表不是提问，不能在这里直接丢弃。
+                if (result.source == QaSource.CLOUD && result.confidence < MIN_CONFIDENCE) return null
 
                 lastAnswerAt = nowMs
                 recentQuestions[normalized] = nowMs

@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- 本地 LLM AAR 的 minSdk 为 28；app 保持 24，仅 28+ 设备允许使用本地模型 -->
+    <uses-sdk tools:overrideLibrary="net.ladenthin.llama.android" />
+
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,13 +33,16 @@ import io.github.ztfang.eye.ui.theme.Dimens
 /**
  * 助手屏顶部栏。
  *
- * 布局：左侧 AI 头像 + 标题 + 在线状态;右侧「清空」玻璃按钮。
+ * 布局：左侧（可选返回箭头 +）AI 头像 + 标题 + 在线状态;右侧「清空」玻璃按钮。
  * 整条 64dp 高,层级与主屏 AppBar 保持一致。
+ *
+ * @param onBack 非 null 时在最左侧显示返回箭头（助手页不再是底部 Tab，需要显式返回）
  */
 @Composable
 fun AssistantTopBar(
     onClearClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
 ) {
     Row(
         modifier =
@@ -48,6 +52,25 @@ fun AssistantTopBar(
                 .padding(horizontal = Dimens.ScreenPaddingH),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onBack != null) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(Dimens.ChatAvatarSize + Dimens.SpaceXs)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f))
+                        .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(Dimens.MessageMetaIcon + Dimens.ReceiptIconExtra),
+                )
+            }
+            Spacer(modifier = Modifier.width(Dimens.SpaceXs))
+        }
         // AI 品牌头像(紫蓝渐变)
         Box(
             modifier =

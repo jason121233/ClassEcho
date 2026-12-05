@@ -1,5 +1,7 @@
 package io.github.ztfang.eye.ui.session
 
+import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -24,6 +27,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,103 +53,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import io.github.ztfang.eye.data.repository.SummaryCodec
 import io.github.ztfang.eye.domain.model.LectureSession
 import io.github.ztfang.eye.domain.model.LectureSummary
 import io.github.ztfang.eye.domain.model.SessionStatus
+import io.github.ztfang.eye.domain.model.SummaryBackend
+import io.github.ztfang.eye.ui.components.LatexFormula
+import io.github.ztfang.eye.ui.components.MathText
 import io.github.ztfang.eye.session.ClassroomEvent
 import io.github.ztfang.eye.session.ClassroomSessionManager
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-/** 课程列表：所有上过的课，按开始时间倒序。 */
-@Composable
-fun SessionsScreen(
-    sessionManager: ClassroomSessionManager,
-    onOpen: (Long) -> Unit,
-    onNewCourse: () -> Unit = {},
-) {
-    val sessions by sessionManager.observeSessions().collectAsState(initial = emptyList())
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("我的课堂", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            Text("${sessions.size} 节", style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.width(4.dp))
-            IconButton(onClick = onNewCourse) {
-                Icon(Icons.Filled.Add, contentDescription = "新建课程", tint = MaterialTheme.colorScheme.primary)
-            }
-        }
-        if (sessions.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("还没有记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = onNewCourse) { Text("新建第一节课") }
-                }
-            }
-        } else {
-            LazyColumn(
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(sessions, key = { it.id }) { session ->
-                    SessionCard(session) { onOpen(session.id) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SessionCard(
-    session: LectureSession,
-    onClick: () -> Unit,
-) {
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(session.courseName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                StatusBadge(session.status)
-            }
-            Text(
-                "${formatDate(session.startedAt)} · ${formatDuration(session.durationMs)} · ${session.rowCount} 句",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (session.audioPath != null) Text("录音 ${formatSize(session.audioSizeBytes)}", style = MaterialTheme.typography.bodySmall)
-                if (session.refinedText != null) Text("已精修", style = MaterialTheme.typography.bodySmall)
-                if (session.summaryJson != null) Text("有总结", style = MaterialTheme.typography.bodySmall)
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusBadge(status: SessionStatus) {
-    val text =
-        when (status) {
-            SessionStatus.RECORDING -> "录制中"
-            SessionStatus.FINALIZING -> "收尾中"
-            SessionStatus.REVIEW -> "已保存"
-            SessionStatus.FAILED -> "异常结束"
-        }
-    val color =
-        when (status) {
-            SessionStatus.FAILED -> MaterialTheme.colorScheme.error
-            SessionStatus.RECORDING -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
-    Text(text, style = MaterialTheme.typography.labelSmall, color = color)
-}
 
 /** 课程详情：实时稿 / 精修稿 / 总结 三轨 + 后处理动作。 */
 @Composable
@@ -157,8 +81,15 @@ fun SessionDetailScreen(
     val progress by sessionManager.progress.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
     var showDelete by remember { mutableStateOf(false) }
+    var showSummaryPicker by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var moreOpen by remember { mutableStateOf(false) }
+    // 重命名：默认课程名全是“未命名课程”，列表里根本分不清哪节是哪节
+    var showRename by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf("") }
+    // 本地模型真实状态：弹窗里不再把“内置未释放”说成随时可用
+    val localModel by sessionManager.localModelStatus.collectAsState()
     LaunchedEffect(sessionManager) {
         sessionManager.events.collect { event ->
             when (event) {
@@ -192,41 +123,84 @@ fun SessionDetailScreen(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             return@Column
         }
+        val summary = remember(current.summaryJson) { SummaryCodec.decode(current.summaryJson) }
 
-        // 动作条
+        // 动作条：一个主操作 + 「更多」。
+        // 旧版把 6 个按钮平铺成两行（云端精修/生成总结/导出/删除录音/删除这节课），
+        // 每个都和主操作一样大，用户每次都要在 6 个同等权重的按钮里找。
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedButton(
-                onClick = { sessionManager.retranscribeAsync(sessionId) },
-                enabled = current.audioPath != null && progress == null,
-            ) { Text("云端精修") }
-            OutlinedButton(
-                onClick = { sessionManager.summarizeAsync(sessionId) },
+            Button(
+                onClick = { showSummaryPicker = true },
                 enabled = progress == null,
-            ) { Text("生成总结") }
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(if (summary.isEmpty()) "生成总结" else "重新生成总结")
+            }
             OutlinedButton(
-                onClick = { sessionManager.exportAsync(sessionId) },
+                onClick = {
+                    scope.launch {
+                        sessionManager
+                            .exportMarkdown(sessionId)
+                            .onSuccess { path -> shareMarkdown(context, path) }
+                            .onFailure {
+                                Toast
+                                    .makeText(context, "导出失败：${it.message ?: "未知错误"}", Toast.LENGTH_LONG)
+                                    .show()
+                            }
+                    }
+                },
                 enabled = progress == null,
+                shape = RoundedCornerShape(12.dp),
             ) { Text("导出") }
+            Box {
+                OutlinedButton(onClick = { moreOpen = true }, shape = RoundedCornerShape(12.dp)) { Text("更多") }
+                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("重命名") },
+                        onClick = {
+                            moreOpen = false
+                            renameText = current.courseName
+                            showRename = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("云端精修录音") },
+                        enabled = current.audioPath != null && progress == null,
+                        onClick = {
+                            moreOpen = false
+                            sessionManager.retranscribeAsync(sessionId)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除录音") },
+                        enabled = current.audioPath != null,
+                        onClick = {
+                            moreOpen = false
+                            scope.launch { sessionManager.deleteAudio(sessionId) }
+                        },
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("删除这节课", color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            moreOpen = false
+                            showDelete = true
+                        },
+                    )
+                }
+            }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = { scope.launch { sessionManager.deleteAudio(sessionId) } },
-                enabled = current.audioPath != null,
-            ) { Text("删除录音") }
-            OutlinedButton(onClick = { showDelete = true }) { Text("删除这节课") }
-            Spacer(Modifier.weight(1f))
-            Text(
-                "${formatDate(current.startedAt)} · ${formatDuration(current.durationMs)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Text(
+            text = "${formatDate(current.startedAt)} · ${formatDuration(current.durationMs)} · ${current.rowCount} 句",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        )
 
         HorizontalDivider(Modifier.padding(vertical = 6.dp))
 
@@ -240,7 +214,6 @@ fun SessionDetailScreen(
             }
         }
 
-        val summary = remember(current.summaryJson) { SummaryCodec.decode(current.summaryJson) }
         Column(
             modifier =
                 Modifier
@@ -270,7 +243,7 @@ fun SessionDetailScreen(
                 1 -> {
                     val text = current.refinedText
                     if (text == null) {
-                        Text("还没有精修稿。点上方「云端精修」上传录音重新识别。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("还没有精修稿。在「更多 → 云端精修录音」里上传录音重新识别。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         Text("${text.length} 字", style = MaterialTheme.typography.bodySmall)
                         Spacer(Modifier.height(6.dp))
@@ -281,6 +254,68 @@ fun SessionDetailScreen(
             }
             Spacer(Modifier.height(32.dp))
         }
+    }
+
+    if (showSummaryPicker) {
+        AlertDialog(
+            onDismissRequest = { showSummaryPicker = false },
+            title = { Text("用哪种方式生成总结？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val readiness = localModel.readiness
+                    val localCaption =
+                        when (readiness) {
+                            ClassroomSessionManager.LocalModelReadiness.READY ->
+                                "内置 ${localModel.effectiveModel.shortName} 已就绪 · 离线、不上传、不计费；长课较慢"
+                            ClassroomSessionManager.LocalModelReadiness.PREPARING ->
+                                "正在从安装包释放内置 ${localModel.effectiveModel.shortName}（${(localModel.progress * 100).toInt()}%）· 释放完自动开始总结"
+                            ClassroomSessionManager.LocalModelReadiness.NEEDS_PREPARE ->
+                                "首次使用会先从安装包释放内置 ${localModel.effectiveModel.shortName}（约 ${localModel.effectiveModel.sizeMb}MB，数十秒）· 离线、不计费"
+                            ClassroomSessionManager.LocalModelReadiness.UNAVAILABLE ->
+                                "当前设备没有可用的本地模型，请改用云端"
+                        }
+                    OutlinedButton(
+                        onClick = {
+                            showSummaryPicker = false
+                            sessionManager.summarizeAsync(sessionId, SummaryBackend.LOCAL)
+                        },
+                        enabled = readiness != ClassroomSessionManager.LocalModelReadiness.UNAVAILABLE,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(
+                                if (readiness == ClassroomSessionManager.LocalModelReadiness.READY) "本地模型 · 已就绪" else "本地模型",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                localCaption,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showSummaryPicker = false
+                            sessionManager.summarizeAsync(sessionId, SummaryBackend.CLOUD)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text("云端模型", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "速度快；按 token 计费，需要已配置 API Key",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSummaryPicker = false }) { Text("取消") }
+            },
+        )
     }
 
     if (showDelete) {
@@ -302,6 +337,31 @@ fun SessionDetailScreen(
             dismissButton = { TextButton(onClick = { showDelete = false }) { Text("取消") } },
         )
     }
+    if (showRename) {
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text("重命名这节课") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { if (it.length <= 40) renameText = it },
+                    singleLine = true,
+                    placeholder = { Text("例如：高数 · 泰勒展开") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRename = false
+                        val name = renameText
+                        scope.launch { sessionManager.renameSession(sessionId, name) }
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showRename = false }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
@@ -310,7 +370,7 @@ private fun SummaryView(
     session: LectureSession,
 ) {
     if (summary.isEmpty()) {
-        Text("还没有总结。点上方「生成总结」用大模型整理这节课。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("还没有总结。点上方「生成总结」，可选本地模型或云端模型。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
     if (summary.title.isNotBlank()) {
@@ -319,7 +379,8 @@ private fun SummaryView(
     }
     SummarySection("大纲", summary.outline)
     SummarySection("关键结论", summary.keyPoints.map { "${it.timestamp} ${it.point}".trim() })
-    SummarySection("公式", summary.formulas)
+    // 公式区整条按 LaTeX 排版；其余区域只做行内公式识别，避免误伤普通文本。
+    SummarySection("公式", summary.formulas, asMath = true)
     SummarySection("作业 / 考试范围", summary.assignments)
     SummarySection("老师提问", summary.questionsAsked)
     SummarySection("未确认内容", summary.unclear)
@@ -334,18 +395,59 @@ private fun SummaryView(
 private fun SummarySection(
     title: String,
     items: List<String>,
+    asMath: Boolean = false,
 ) {
     if (items.isEmpty()) return
     Spacer(Modifier.height(10.dp))
     Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
     items.forEach { item ->
-        Text("• $item", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp))
+        if (asMath) {
+            // 公式条目通常整条就是 LaTeX（没有 $ 定界符），直接按块排版。
+            LatexFormula(
+                latex = item,
+                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                fontSize = 17.sp,
+            )
+        } else {
+            MathText(
+                text = "• $item",
+                modifier = Modifier.padding(top = 2.dp),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
     }
 }
 
 private fun formatDate(ts: Long): String = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
 
-private fun formatClock(ms: Long): String {
+/**
+ * 把导出的 Markdown 交给系统分享面板。
+ *
+ * 以前导出只写进 Android/data/.../exports，Android 11+ 的文件管理器根本进不去，
+ * 提示“已导出”却等于没交付。走 FileProvider + 分享面板后，用户可以直接发到微信/文件/邮件，
+ * 也可以选“保存到文件”落到自己能找到的位置。
+ */
+internal fun shareMarkdown(
+    context: Context,
+    path: String,
+) {
+    runCatching {
+        val file = java.io.File(path)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/markdown"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        context.startActivity(Intent.createChooser(intent, "分享课堂记录"))
+    }.onFailure {
+        Toast.makeText(context, "分享失败：${it.message ?: "无法打开分享面板"}", Toast.LENGTH_LONG).show()
+    }
+}
+
+internal fun formatClock(ms: Long): String {
     val total = ms / 1000
     return "%02d:%02d".format(total / 60, total % 60)
 }

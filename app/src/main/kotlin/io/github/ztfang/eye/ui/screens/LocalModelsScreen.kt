@@ -1,10 +1,14 @@
 package io.github.ztfang.eye.ui.screens
 
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,41 +33,61 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.ztfang.eye.R
+import io.github.ztfang.eye.domain.model.AiBackend
 import io.github.ztfang.eye.domain.model.AsrRoutingTable
+import io.github.ztfang.eye.domain.model.ImportedDocument
+import io.github.ztfang.eye.domain.model.KnowledgeBaseStats
+import io.github.ztfang.eye.domain.model.KnowledgeCategory
+import io.github.ztfang.eye.domain.model.KnowledgePack
+import io.github.ztfang.eye.domain.model.LocalLlmModel
 import io.github.ztfang.eye.domain.model.ModelCatalog
 import io.github.ztfang.eye.domain.model.ModelState
 import io.github.ztfang.eye.domain.model.ModelStatus
 import io.github.ztfang.eye.domain.model.SherpaOnnxModel
 import io.github.ztfang.eye.domain.model.VoskLanguage
+import io.github.ztfang.eye.domain.repository.LocalAssetState
+import io.github.ztfang.eye.engine.qa.LocalLlmRuntimeState
+import io.github.ztfang.eye.ui.components.AiSourceSelector
 import io.github.ztfang.eye.ui.theme.Dimens
 import io.github.ztfang.eye.viewmodel.SettingsViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** Sherpa-ONNX 覆盖的语言代码集合（Vosk 下载列表中不再显示）。
  *
@@ -107,6 +132,53 @@ fun LocalModelsScreen(
     val settingsViewModel: SettingsViewModel = hiltViewModel(viewModelStoreOwner = activity)
     val allModels by settingsViewModel.allModels.collectAsStateWithLifecycle(emptyList())
     val downloadProgressMap by settingsViewModel.downloadProgressMap.collectAsStateWithLifecycle(emptyMap())
+    val aiBackend by settingsViewModel.aiBackend.collectAsStateWithLifecycle(initialValue = AiBackend.CLOUD)
+    val localLlmModelId by settingsViewModel.localLlmModelId.collectAsStateWithLifecycle(initialValue = LocalLlmModel.DEFAULT.id)
+    val localFallbackEnabled by settingsViewModel.localCloudFallbackEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val localFallbackThreshold by settingsViewModel.localFallbackThreshold.collectAsStateWithLifecycle(initialValue = 0.55f)
+    val localAsrCorrectionEnabled by settingsViewModel.localAsrCorrectionEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val cloudConfigReady by settingsViewModel.isLlmConfigReady.collectAsStateWithLifecycle(initialValue = false)
+    val localLlmStates by settingsViewModel.localLlmStates.collectAsStateWithLifecycle()
+    val knowledgePackStates by settingsViewModel.knowledgePackStates.collectAsStateWithLifecycle()
+    val localRuntimeState by settingsViewModel.localRuntimeState.collectAsStateWithLifecycle()
+    val knowledgeStats by settingsViewModel.knowledgeStats.collectAsStateWithLifecycle()
+    val importedDocs by settingsViewModel.importedDocs.collectAsStateWithLifecycle()
+    val localAiMessage by settingsViewModel.localAiMessage.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val importDocument =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val loaded =
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val name =
+                                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                                    ?.use { cursor ->
+                                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                                    } ?: "导入讲义"
+                            val text =
+                                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                                    val sb = StringBuilder()
+                                    val buffer = CharArray(16 * 1024)
+                                    while (true) {
+                                        val read = reader.read(buffer)
+                                        if (read < 0) break
+                                        sb.append(buffer, 0, read)
+                                        if (sb.length > 1_000_000) error("文件超过 1MB，请拆分后再导入")
+                                    }
+                                    sb.toString()
+                                } ?: error("无法读取该文件")
+                            name to text
+                        }
+                    }
+                loaded
+                    .onSuccess { (name, text) -> settingsViewModel.importKnowledgeText(name, text) }
+                    .onFailure { settingsViewModel.reportLocalAiMessage("读取失败：${it.message ?: "无法读取该文件"}") }
+            }
+        }
 
     // 删除是破坏性操作（模型最大 685MB），先弹确认再执行
     var pendingDelete by remember { mutableStateOf<PendingDelete?>(null) }
@@ -140,8 +212,9 @@ fun LocalModelsScreen(
                 compareBy {
                     when (it) {
                         SherpaOnnxModel.X_ASR_ZH_EN_960MS -> 0
-                        SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 -> 1
-                        SherpaOnnxModel.BN_VOSK_2026_02_09 -> 2
+                        SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 -> 1
+                        SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 -> 2
+                        SherpaOnnxModel.BN_VOSK_2026_02_09 -> 3
                     }
                 },
             )
@@ -224,6 +297,39 @@ fun LocalModelsScreen(
                     .weight(1f),
             contentPadding = PaddingValues(bottom = Dimens.SpaceLg),
         ) {
+            item(key = "local_ai") {
+                LocalAiSection(
+                    aiBackend = aiBackend,
+                    selectedModelId = localLlmModelId,
+                    fallbackEnabled = localFallbackEnabled,
+                    fallbackThreshold = localFallbackThreshold,
+                    asrCorrectionEnabled = localAsrCorrectionEnabled,
+                    cloudConfigReady = cloudConfigReady,
+                    modelStates = localLlmStates,
+                    packStates = knowledgePackStates,
+                    runtimeState = localRuntimeState,
+                    stats = knowledgeStats,
+                    importedDocs = importedDocs,
+                    message = localAiMessage,
+                    onSelectBackend = settingsViewModel::selectAiBackend,
+                    onFallbackEnabledChange = settingsViewModel::setLocalCloudFallbackEnabled,
+                    onFallbackThresholdChange = settingsViewModel::setLocalFallbackThreshold,
+                    onAsrCorrectionEnabledChange = settingsViewModel::setLocalAsrCorrectionEnabled,
+                    onSelectModel = settingsViewModel::selectLocalLlmModel,
+                    onPrepareModel = settingsViewModel::prepareLocalModel,
+                    onCancelModel = settingsViewModel::cancelLocalModel,
+                    onDeleteModel = settingsViewModel::deleteLocalModel,
+                    onUnloadModel = settingsViewModel::unloadLocalModel,
+                    onTestModel = settingsViewModel::testLocalModel,
+                    onImport = {
+                        importDocument.launch(arrayOf("text/plain", "text/markdown", "text/x-markdown", "application/octet-stream"))
+                    },
+                    onDeleteImported = settingsViewModel::deleteImportedDocument,
+                    onDownloadPack = settingsViewModel::downloadKnowledgePack,
+                    onDeletePack = settingsViewModel::deleteKnowledgePack,
+                )
+            }
+
             // Sherpa-ONNX 系列模型
             items(sherpaOnnxModels) { model ->
                 val modelName = ModelCatalog.sherpaOnnxModelName(model.modelId)
@@ -251,16 +357,20 @@ fun LocalModelsScreen(
                     when (model) {
                         SherpaOnnxModel.X_ASR_ZH_EN_960MS ->
                             Color(0xFF4DD0E1) to Color(0xFF81C784)
+                        SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 ->
+                            Color(0xFFFF8A65) to Color(0xFFE53935)
                         SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 ->
                             Color(0xFF76B900) to Color(0xFF4CAF50)
                         SherpaOnnxModel.BN_VOSK_2026_02_09 ->
                             Color(0xFFFFB74D) to Color(0xFFFF8A65)
                     }
-                // 标题国际化：X-ASR / Nemotron 走 strings.xml，BN 用原生孟加拉文
+                // 标题国际化：X-ASR / FireRed / Nemotron 走 strings.xml，BN 用原生孟加拉文
                 val modelTitle =
                     when (model) {
                         SherpaOnnxModel.X_ASR_ZH_EN_960MS ->
                             stringResource(R.string.local_model_x_asr_name)
+                        SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 ->
+                            stringResource(R.string.local_model_firered_name)
                         SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 ->
                             stringResource(R.string.local_model_nemotron_name)
                         else -> model.displayName
@@ -270,6 +380,8 @@ fun LocalModelsScreen(
                     when (model) {
                         SherpaOnnxModel.X_ASR_ZH_EN_960MS ->
                             stringResource(R.string.local_model_subtitle_x_asr)
+                        SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8 ->
+                            stringResource(R.string.local_model_subtitle_firered)
                         SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 ->
                             stringResource(R.string.local_model_subtitle_nemotron)
                         SherpaOnnxModel.BN_VOSK_2026_02_09 ->
@@ -362,6 +474,594 @@ fun LocalModelsScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun LocalAiSection(
+    aiBackend: AiBackend,
+    selectedModelId: String,
+    fallbackEnabled: Boolean,
+    fallbackThreshold: Float,
+    asrCorrectionEnabled: Boolean,
+    cloudConfigReady: Boolean,
+    modelStates: Map<String, LocalAssetState>,
+    packStates: Map<String, LocalAssetState>,
+    runtimeState: LocalLlmRuntimeState,
+    stats: KnowledgeBaseStats,
+    importedDocs: List<ImportedDocument>,
+    message: String?,
+    onSelectBackend: (AiBackend) -> Unit,
+    onFallbackEnabledChange: (Boolean) -> Unit,
+    onFallbackThresholdChange: (Float) -> Unit,
+    onAsrCorrectionEnabledChange: (Boolean) -> Unit,
+    onSelectModel: (String) -> Unit,
+    onPrepareModel: (String) -> Unit,
+    onCancelModel: (String) -> Unit,
+    onDeleteModel: (String) -> Unit,
+    onUnloadModel: () -> Unit,
+    onTestModel: () -> Unit,
+    onImport: () -> Unit,
+    onDeleteImported: (String) -> Unit,
+    onDownloadPack: (String) -> Unit,
+    onDeletePack: (String) -> Unit,
+) {
+    val localSupported = runtimeState !is LocalLlmRuntimeState.Unsupported
+    val selectedModel = LocalLlmModel.fromId(selectedModelId)
+    val selectedInstalled = modelStates[selectedModelId]?.installed == true
+    var selectedPackCategory by remember { mutableStateOf<KnowledgeCategory?>(null) }
+    val packsByCategory = remember { KnowledgePack.entries.groupBy { it.category } }
+    val installedPackCount = KnowledgePack.entries.count { packStates[it.id]?.installed == true }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            "本地 AI · 离线答题",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+            "模型和基础知识库都在手机里跑。选择「本地模型」后，课堂答题不联网、不产生 API 费用；总结/翻译仍走云端。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 18.sp,
+        )
+
+        Surface(
+            shape = RoundedCornerShape(Dimens.CornerLg),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AiSourceSelector(
+                    selected = aiBackend,
+                    localSupported = localSupported,
+                    onSelect = onSelectBackend,
+                )
+                LocalAsrCorrectionCard(
+                    enabled = asrCorrectionEnabled,
+                    modelReady = localSupported && selectedInstalled,
+                    runtimeState = runtimeState,
+                    onEnabledChange = onAsrCorrectionEnabledChange,
+                )
+                LocalFallbackCard(
+                    enabled = fallbackEnabled,
+                    threshold = fallbackThreshold,
+                    cloudConfigReady = cloudConfigReady,
+                    onEnabledChange = onFallbackEnabledChange,
+                    onThresholdChange = onFallbackThresholdChange,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text =
+                            when (runtimeState) {
+                                is LocalLlmRuntimeState.Ready -> "已加载：${selectedModel.shortName}"
+                                is LocalLlmRuntimeState.Loading -> "正在加载 ${selectedModel.shortName}…"
+                                is LocalLlmRuntimeState.Error -> "加载失败：${runtimeState.message}"
+                                LocalLlmRuntimeState.Unsupported -> "本机不支持本地模型"
+                                LocalLlmRuntimeState.Idle ->
+                                    if (selectedInstalled) "已启用：${selectedModel.shortName}" else "尚未启用本地模型"
+                            },
+                        style = MaterialTheme.typography.labelSmall,
+                        color =
+                            when (runtimeState) {
+                                is LocalLlmRuntimeState.Error -> MaterialTheme.colorScheme.error
+                                is LocalLlmRuntimeState.Ready -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (runtimeState is LocalLlmRuntimeState.Ready) {
+                        TextButton(onClick = onUnloadModel) { Text("释放内存") }
+                    }
+                    if (localSupported && runtimeState !is LocalLlmRuntimeState.Loading) {
+                        TextButton(onClick = onTestModel) { Text("测试") }
+                    }
+                }
+                if (!message.isNullOrBlank()) {
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color =
+                            if (message.contains("失败") || message.contains("不支持")) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+        }
+
+        Text(
+            "答题模型 · 全部可选",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        LocalLlmModel.entries.forEach { model ->
+            val state = modelStates[model.id] ?: LocalAssetState(model.id)
+            LocalLlmModelCard(
+                model = model,
+                state = state,
+                selected = model.id == selectedModelId,
+                onSelect = { onSelectModel(model.id) },
+                onPrepare = { onPrepareModel(model.id) },
+                onCancel = { onCancelModel(model.id) },
+                onDelete = { onDeleteModel(model.id) },
+            )
+        }
+        Text(
+            "0.5B / 1.5B 已内置在安装包，首次启用只需本机复制；3B 体积更大，按需下载。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+        )
+
+        BasicKnowledgeCard(
+            stats = stats,
+            importedDocs = importedDocs,
+            onImport = onImport,
+            onDeleteImported = onDeleteImported,
+        )
+
+        Text(
+            "扩展知识库 · 可选启用",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+            "已启用 $installedPackCount / ${KnowledgePack.entries.size} 个知识包。按学科筛选后逐包启用，启用后自动加入检索；知识包很小，随安装包提供，不额外耗流量。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FilterChip(
+                selected = selectedPackCategory == null,
+                onClick = { selectedPackCategory = null },
+                label = { Text("全部 ${KnowledgePack.entries.size}") },
+            )
+            KnowledgeCategory.entries.forEach { category ->
+                val count = packsByCategory[category]?.size ?: 0
+                if (count == 0) return@forEach
+                FilterChip(
+                    selected = selectedPackCategory == category,
+                    onClick = { selectedPackCategory = if (selectedPackCategory == category) null else category },
+                    label = { Text("${category.displayName} $count") },
+                )
+            }
+        }
+        KnowledgeCategory.entries.forEach { category ->
+            if (selectedPackCategory != null && selectedPackCategory != category) return@forEach
+            val packs = packsByCategory[category].orEmpty()
+            if (packs.isEmpty()) return@forEach
+            Text(
+                category.displayName,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            packs.forEach { pack ->
+                val state = packStates[pack.id] ?: LocalAssetState(pack.id)
+                KnowledgePackCard(
+                    pack = pack,
+                    state = state,
+                    onDownload = { onDownloadPack(pack.id) },
+                    onCancel = { onCancelModel(pack.id) },
+                    onDelete = { onDeletePack(pack.id) },
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+@Composable
+private fun LocalAsrCorrectionCard(
+    enabled: Boolean,
+    modelReady: Boolean,
+    runtimeState: LocalLlmRuntimeState,
+    onEnabledChange: (Boolean) -> Unit,
+) {
+    val supported = runtimeState !is LocalLlmRuntimeState.Unsupported
+    Surface(
+        shape = RoundedCornerShape(Dimens.CornerMd),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "语音识别智能纠错",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "成句后用本地模型结合前文修正同音字、专业术语和标点；只改错，不改意思、不扩写。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onEnabledChange,
+                    enabled = supported,
+                )
+            }
+            when {
+                !supported -> Text(
+                    "本机不支持本地模型，纠错不可用。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                !modelReady -> Text(
+                    "先在下方启用所选模型，并点上方「测试」加载模型。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                )
+                runtimeState is LocalLlmRuntimeState.Ready -> Text(
+                    "已加载：${runtimeState.modelId}。字幕先显示原始识别，校对完成后替换。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                else -> Text(
+                    "模型已启用但还没加载；点上方「测试」加载后生效。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalFallbackCard(
+    enabled: Boolean,
+    threshold: Float,
+    cloudConfigReady: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    onThresholdChange: (Float) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(Dimens.CornerMd),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "本地不确定时云端补答",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        if (cloudConfigReady) {
+                            "本地把握低于阈值、明确说“不确定”或加载失败时，自动调一次云端 API。"
+                        } else {
+                            "未配置云端 API Key，补答暂不可用；现在会保留本地答案。"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (cloudConfigReady) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    )
+                }
+                Switch(checked = enabled, onCheckedChange = onEnabledChange)
+            }
+            if (enabled) {
+                var sliderValue by remember(threshold) { mutableStateOf(threshold) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "触发阈值",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "${(sliderValue * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Slider(
+                    value = sliderValue,
+                    onValueChange = { sliderValue = ((it * 20f).roundToInt() / 20f).coerceIn(0.30f, 0.90f) },
+                    onValueChangeFinished = { onThresholdChange(sliderValue) },
+                    valueRange = 0.30f..0.90f,
+                    steps = 11,
+                )
+                Text(
+                    "本地自评低于该分数就转云端；调高会更常补答，调低更省钱。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    "已关闭：保持完全离线，不确定时直接显示本地答案和低把握标记。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalLlmModelCard(
+    model: LocalLlmModel,
+    state: LocalAssetState,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onPrepare: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    Surface(
+        shape = RoundedCornerShape(Dimens.CornerLg),
+        color =
+            if (selected) {
+                primary.copy(alpha = 0.08f)
+            } else {
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+            },
+        border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, primary.copy(alpha = 0.55f)) else null,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onSelect),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) primary else Color.Transparent)
+                            .border(
+                                1.5.dp,
+                                if (selected) primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                                CircleShape,
+                            ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        model.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "${model.sizeMb} MB · 建议 ${model.recommendedRamGb}GB+ 内存" +
+                            if (model.bundled) " · 安装包内置，不耗流量" else " · 需下载",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                when {
+                    state.downloading ->
+                        TextButton(onClick = onCancel) { Text("取消") }
+                    state.installed ->
+                        Text(
+                            if (selected) "使用中" else "已就绪",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    else ->
+                        TextButton(onClick = onPrepare) {
+                            Text(if (model.bundled) "释放到本机" else "下载")
+                        }
+                }
+            }
+            Text(
+                model.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 17.sp,
+            )
+            if (state.downloading) {
+                Text(
+                    if (model.bundled) "正在从安装包释放到本机（不耗流量）" else "正在下载…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LinearProgressIndicator(
+                        progress = { state.progress },
+                        modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(50)),
+                        color = primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("${(state.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (!state.error.isNullOrBlank()) {
+                Text(
+                    "失败：${state.error}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (state.installed && !state.downloading) {
+                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = onDelete) {
+                        Text("删除", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BasicKnowledgeCard(
+    stats: KnowledgeBaseStats,
+    importedDocs: List<ImportedDocument>,
+    onImport: () -> Unit,
+    onDeleteImported: (String) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(Dimens.CornerLg),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "基础知识库 · 已内置",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onImport) { Text("导入讲义") }
+            }
+            Text(
+                "内置 ${stats.builtinEntries} 条 · 本堂课 ${stats.sessionChunks} 段 · " +
+                    "导入 ${stats.importedDocuments} 份 · 扩展 ${stats.packEntries} 条",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "自动收录本堂实时稿，答题时按关键词回查更早讲过的内容；支持导入 .txt / .md 讲义（单份 ≤1MB）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 17.sp,
+            )
+            importedDocs.forEach { doc ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(doc.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${doc.chars} 字",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { onDeleteImported(doc.name) }, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "删除导入资料",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KnowledgePackCard(
+    pack: KnowledgePack,
+    state: LocalAssetState,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(Dimens.CornerLg),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        pack.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "${pack.entryCount} 条 · 随安装包提供" +
+                            if (state.installed) " · 已加入" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.installed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                when {
+                    state.downloading -> TextButton(onClick = onCancel) { Text("取消") }
+                    state.installed -> IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "移除知识包",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    else -> TextButton(onClick = onDownload) { Text("启用") }
+                }
+            }
+            Text(
+                pack.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 17.sp,
+            )
+            if (state.downloading) {
+                LinearProgressIndicator(
+                    progress = { state.progress },
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                )
+            }
+        }
     }
 }
 

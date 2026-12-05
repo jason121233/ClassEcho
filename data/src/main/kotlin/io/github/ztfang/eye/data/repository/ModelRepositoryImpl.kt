@@ -682,9 +682,28 @@ class ModelRepositoryImpl(
         if (modelName.startsWith("SHERPA_ONNX_ASR_")) {
             val modelId = modelName.substringAfter("SHERPA_ONNX_ASR_")
             val sherpaDir = File(modelsBaseDir, "sherpa-onnx/$modelId")
-            val exists = sherpaDir.exists() && sherpaDir.listFiles()?.isNotEmpty() == true
-            Log.d(TAG, "getModelPath: $modelName, dir=${sherpaDir.absolutePath}, available=$exists")
-            return if (exists) sherpaDir.absolutePath else null
+            // 目录非空不代表模型完整：多文件下载可能只落了第一个文件。
+            // 按模型声明的文件逐个校验（离线单文件模型只查 model + tokens）。
+            val model = SherpaOnnxModel.fromModelId(modelId)
+            val requiredFiles =
+                if (model == null) {
+                    emptyList()
+                } else if (model.offline) {
+                    listOf(model.encoderFile, model.tokensFile)
+                } else {
+                    listOf(model.encoderFile, model.decoderFile, model.joinerFile, model.tokensFile)
+                }
+            val complete =
+                if (requiredFiles.isEmpty()) {
+                    sherpaDir.exists() && sherpaDir.listFiles()?.isNotEmpty() == true
+                } else {
+                    requiredFiles.all { name ->
+                        val f = File(sherpaDir, name)
+                        f.isFile && f.length() > 0L
+                    }
+                }
+            Log.d(TAG, "getModelPath: $modelName, dir=${sherpaDir.absolutePath}, available=$complete")
+            return if (complete) sherpaDir.absolutePath else null
         }
         if (modelName.startsWith("VOSK_ASR_")) {
             val langCode = modelName.substringAfter("VOSK_ASR_").lowercase()
@@ -1291,6 +1310,8 @@ class ModelRepositoryImpl(
             setOf(
                 "huggingface.co",
                 "cdn-lfs.huggingface.co",
+                // HuggingFace 国内镜像（FireRed 等大模型）
+                "hf-mirror.com",
                 "github.com",
                 "objects.githubusercontent.com",
                 "raw.githubusercontent.com",

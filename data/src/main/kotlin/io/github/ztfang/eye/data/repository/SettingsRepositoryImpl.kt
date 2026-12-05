@@ -1,6 +1,7 @@
 package io.github.ztfang.eye.data.repository
 
 import io.github.ztfang.eye.data.local.datastore.SettingsDataStore
+import io.github.ztfang.eye.domain.model.AiBackend
 import io.github.ztfang.eye.domain.model.CloudTranslationProvider
 import io.github.ztfang.eye.domain.model.DisplayMode
 import io.github.ztfang.eye.domain.model.TranslationEngine
@@ -120,6 +121,14 @@ class SettingsRepositoryImpl
         override val llmModel: Flow<String> = dataStore.llmModel
         override val llmProvider: Flow<String> = dataStore.llmProvider
         override val sharedApiScopes: Flow<String> = dataStore.sharedApiScopes
+        override val aiBackend: Flow<AiBackend> =
+            dataStore.aiBackend.map { value ->
+                runCatching { AiBackend.valueOf(value) }.getOrDefault(AiBackend.CLOUD)
+            }
+        override val localLlmModelId: Flow<String> = dataStore.localLlmModelId
+        override val localCloudFallbackEnabled: Flow<Boolean> = dataStore.localCloudFallbackEnabled
+        override val localFallbackThreshold: Flow<Float> = dataStore.localFallbackThreshold
+        override val localAsrCorrectionEnabled: Flow<Boolean> = dataStore.localAsrCorrectionEnabled
 
         /** LLM 配置是否就绪：当前 provider 对应的 API Key 和 URL 均非空（UI 据此弹配置提示） */
         override val isLlmConfigReady: Flow<Boolean> =
@@ -145,6 +154,16 @@ class SettingsRepositoryImpl
         override suspend fun setLlmProvider(provider: String) = dataStore.setLlmProvider(provider)
 
         override suspend fun setSharedApiScopes(scopes: String) = dataStore.setSharedApiScopes(scopes)
+
+        override suspend fun setAiBackend(backend: AiBackend) = dataStore.setAiBackend(backend.name)
+
+        override suspend fun setLocalLlmModelId(id: String) = dataStore.setLocalLlmModelId(id)
+
+        override suspend fun setLocalCloudFallbackEnabled(enabled: Boolean) = dataStore.setLocalCloudFallbackEnabled(enabled)
+
+        override suspend fun setLocalFallbackThreshold(value: Float) = dataStore.setLocalFallbackThreshold(value)
+
+        override suspend fun setLocalAsrCorrectionEnabled(enabled: Boolean) = dataStore.setLocalAsrCorrectionEnabled(enabled)
 
         // ============ 云端识别 ============
         override val cloudAsrBaseUrl: Flow<String> = dataStore.cloudAsrBaseUrl

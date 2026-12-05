@@ -212,6 +212,11 @@ class DesktopSessionRepository(
         refreshSessions()
     }
 
+    override suspend fun renameSession(id: Long, courseName: String) {
+        exec("UPDATE sessions SET course_name=? WHERE id=?", courseName, id)
+        sessions.update { list -> list.map { if (it.id == id) it.copy(courseName = courseName) else it } }
+    }
+
     override suspend fun addSegment(segment: TranscriptSegment) {
         exec(
             "INSERT INTO segments(session_id, start_ms, end_ms, text, refined) VALUES (?,?,?,?,?)",

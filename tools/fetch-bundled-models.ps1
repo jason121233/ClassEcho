@@ -50,3 +50,33 @@ foreach ($model in $models) {
 }
 
 Write-Host "done: $Destination"
+
+# ===== 本地 LLM：0.5B / 1.5B GGUF（随 APK 内置，可在设置里切换） =====
+$llmDestination = Join-Path $PSScriptRoot '..\app\src\main\assets\bundled-llm'
+New-Item -ItemType Directory -Force -Path $llmDestination | Out-Null
+$llmModels = @(
+    @{
+        Name = 'qwen2.5-0.5b-instruct-q4_k_m.gguf'
+        Url  = 'https://hf-mirror.com/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf'
+        Size = 491400032
+    },
+    @{
+        Name = 'qwen2.5-1.5b-instruct-q4_k_m.gguf'
+        Url  = 'https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf'
+        Size = 1117320736
+    }
+)
+foreach ($model in $llmModels) {
+    $out = Join-Path $llmDestination $model.Name
+    if ((Test-Path -LiteralPath $out) -and ((Get-Item -LiteralPath $out).Length -eq $model.Size)) {
+        Write-Host "skip  llm/$($model.Name)"
+        continue
+    }
+    Write-Host "fetch llm/$($model.Name)"
+    Invoke-WebRequest -Uri $model.Url -OutFile $out
+    $actual = (Get-Item -LiteralPath $out).Length
+    if ($actual -ne $model.Size) {
+        throw "size mismatch: $out expected=$($model.Size) actual=$actual"
+    }
+}
+Write-Host "done: $llmDestination"

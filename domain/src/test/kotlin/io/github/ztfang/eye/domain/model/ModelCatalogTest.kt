@@ -32,8 +32,8 @@ class ModelCatalogTest {
     }
 
     @Test
-    fun `SHERPA_ONNX_MODELS map covers all 3 Sherpa models`() {
-        assertEquals(3, ModelCatalog.SHERPA_ONNX_MODELS.size)
+    fun `SHERPA_ONNX_MODELS map covers all 4 Sherpa models`() {
+        assertEquals(4, ModelCatalog.SHERPA_ONNX_MODELS.size)
     }
 
     @Test
@@ -63,6 +63,15 @@ class ModelCatalogTest {
         // BN Vosk 走 tar.bz2，files 为 null
         val files = ModelCatalog.sherpaOnnxFileSpecs(SherpaOnnxModel.BN_VOSK_2026_02_09.modelId)
         assertNull(files)
+    }
+
+    @Test
+    fun `sherpaOnnxFileSpecs returns multi-file list for FireRed offline model`() {
+        val files = ModelCatalog.sherpaOnnxFileSpecs(SherpaOnnxModel.FIRE_RED_ASR2_CTC_INT8.modelId)
+        assertNotNull(files)
+        assertEquals(2, files!!.size)
+        assertTrue(files.any { it.relativePath == "model.int8.onnx" })
+        assertTrue(files.any { it.relativePath == "tokens.txt" })
     }
 
     @Test

@@ -29,6 +29,8 @@ output-metadata.json
 # APK 已在 GitHub Releases 内置模型；从源码构建需要时运行
 #   pwsh -File tools/fetch-bundled-models.ps1
 app/src/main/assets/bundled-models/
+# 本地 LLM：0.5B/1.5B GGUF 随 APK 分发，但不进 Git 历史（单文件 0.5–1.1GB）
+app/src/main/assets/bundled-llm/
 
 # ===== 日志与缓存 =====
 *.log

@@ -43,8 +43,8 @@ android {
         applicationId = "io.github.ztfang.eye"
         minSdk = 24
         targetSdk = 36
-        versionCode = 19
-        versionName = "1.5.8"
+        versionCode = 22
+        versionName = "1.7.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 支持 arm64-v8a + armeabi-v7a。
         //
@@ -95,14 +95,14 @@ android {
     // 内置大模型：onnx/tokens 已是二进制或纯文本，再压缩收益极低，
     // 关闭压缩可显著缩短首次启动时 AssetManager 流式解压时间，也避免超大 deflate 流。
     androidResources {
-        noCompress += listOf("onnx", "txt")
+        noCompress += listOf("onnx", "txt", "gguf")
     }
 
     // 自定义APK输出文件名
     applicationVariants.all {
         outputs.all {
             if (this is com.android.build.gradle.internal.api.ApkVariantOutputImpl) {
-                outputFileName = "ClassEcho-v1.5.8.apk"
+                outputFileName = "ClassEcho-v1.7.0.apk"
             }
         }
     }

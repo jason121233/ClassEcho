@@ -30,9 +30,11 @@ data class SessionConfig(
     val recordAudio: Boolean = true,
     val transcribe: Boolean = true,
     val liveTranslation: Boolean = false,
+    /** 本节课的翻译后端；开始课堂时写回全局设置，下一次沿用。 */
+    val translationEngine: TranslationEngine = TranslationEngine.LOCAL,
     val liveQa: Boolean = true,
     val denoiseMode: DenoiseMode = DenoiseMode.OFF,
-    val asrModel: String = "x-asr-zh-en",
+    val asrModel: String = ASR_X_ASR,
     val highQualityAudio: Boolean = false,
     // ---- 显示层：只影响渲染，不影响任何计算 ----
     val showOriginal: Boolean = true,
@@ -44,6 +46,12 @@ data class SessionConfig(
         get() = recordAudio || transcribe || liveTranslation || liveQa
 
     companion object {
+        /** X-ASR 流式（默认，逐字实时，161MB） */
+        const val ASR_X_ASR = "x-asr-zh-en"
+
+        /** FireRedASR2-CTC 离线高精度（句末定稿，需先下载 740MB） */
+        const val ASR_FIRE_RED = "firered-offline"
+
         /** 全功能：录音 + 转录 + 翻译 + 答题，三块都显示。 */
         val FULL =
             SessionConfig(
@@ -99,6 +107,8 @@ data class SessionConfig(
 data class PostSessionTasks(
     val cloudReTranscribe: Boolean = false,
     val generateSummary: Boolean = true,
+    /** 只有 [generateSummary] 为 true 时生效；由结束页/详情页显式选择。 */
+    val summaryBackend: SummaryBackend = SummaryBackend.CLOUD,
     val exportMarkdown: Boolean = false,
     val deleteAudio: Boolean = false,
 ) {

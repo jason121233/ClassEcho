@@ -2,9 +2,8 @@
     <string name="app_name">ClassEcho</string>
     <string name="app_tagline">Live captions · Q&amp;A · Lecture notes</string>
 
-    <!-- Bottom Navigation -->
+    <!-- Bottom Navigation (Assistant moved to the home header action) -->
     <string name="tab_subtitle">Home</string>
-    <string name="tab_sessions">Classes</string>
     <string name="tab_assistant">Assistant</string>
     <string name="tab_settings">Settings</string>
 
@@ -161,6 +160,8 @@
     <string name="local_model_action_cancel">Cancel</string>
     <string name="local_model_huggingface_tip">The Chinese-English model uses ModelScope; Bengali and multilingual models require HuggingFace access. Please check your network.</string>
     <string name="local_model_x_asr_name">Chinese-English</string>
+    <string name="local_model_firered_name">FireRed High Accuracy</string>
+    <string name="local_model_subtitle_firered">Chinese + 20 dialects (incl. Sichuan); finalizes per sentence, ~740MB</string>
     <string name="local_model_nemotron_name">Multilingual (26)</string>
     <string name="local_model_subtitle_x_asr">Chinese &amp; English</string>
     <string name="local_model_subtitle_nemotron">26 other languages</string>

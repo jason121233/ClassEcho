@@ -7,29 +7,38 @@ import io.github.ztfang.eye.data.recording.M4aMerger
 import io.github.ztfang.eye.data.recording.MediaCodecRecorder
 import io.github.ztfang.eye.data.repository.SummaryCodec
 import io.github.ztfang.eye.domain.engine.asr.CloudTranscriber
+import io.github.ztfang.eye.domain.engine.qa.LectureKnowledgeBase
 import io.github.ztfang.eye.domain.model.LectureSession
 import io.github.ztfang.eye.domain.model.LectureSummary
+import io.github.ztfang.eye.domain.model.LocalLlmModel
 import io.github.ztfang.eye.domain.model.PostSessionTasks
 import io.github.ztfang.eye.domain.model.QaResult
 import io.github.ztfang.eye.domain.model.SessionConfig
+import io.github.ztfang.eye.domain.model.SummaryBackend
 import io.github.ztfang.eye.domain.model.TranscriptSegment
+import io.github.ztfang.eye.domain.repository.LocalAiRepository
 import io.github.ztfang.eye.domain.repository.SessionRepository
 import io.github.ztfang.eye.domain.repository.SettingsRepository
 import io.github.ztfang.eye.domain.usecase.qa.QuestionAnswerUseCase
 import io.github.ztfang.eye.domain.usecase.qa.QuestionRuleFilter
 import io.github.ztfang.eye.domain.usecase.summary.SummarizeLectureUseCase
+import io.github.ztfang.eye.engine.summary.LocalSummaryEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -49,14 +58,125 @@ class ClassroomSessionManager
         private val recorder: MediaCodecRecorder,
         private val cloudTranscriber: CloudTranscriber,
         private val summarizeLecture: SummarizeLectureUseCase,
+        private val localSummaryEngine: LocalSummaryEngine,
         private val questionAnswer: QuestionAnswerUseCase,
+        private val knowledgeBase: LectureKnowledgeBase,
         private val settingsRepository: SettingsRepository,
+        private val localAiRepository: LocalAiRepository,
     ) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         init {
             // 进程被杀后，把遗留的“录制中”会话从分片恢复出来，避免记录永远停在“录制中”。
             scope.launch { recoverInterruptedSessions() }
+            // 内置本地模型：安装包里已经带着 GGUF，但 llama.cpp 需要真实文件路径，
+            // 所以首次启动在后台把它释放到 filesDir。不等待、不阻塞首帧；用户第一次
+            // 用本地总结时通常已经就绪，结束弹窗与详情页会如实显示“已就绪 / 准备中”。
+            prepareBundledModelInBackground()
+        }
+
+        /**
+         * 本地总结的真实可用状态，供结束弹窗 / 详情页展示。
+         *
+         * 旧版弹窗只写“本地模型”，不区分“安装包内置已释放”“正在释放”“所选 3B 未下载，
+         * 会回退到内置 1.5B”这三种情况，用户点下去要么等一分钟不知道在干什么，要么直接失败。
+         */
+        enum class LocalModelReadiness {
+            /** 模型文件已在 filesDir，可直接加载。 */
+            READY,
+
+            /** 正在从安装包释放（首次启动或刚切换模型）。 */
+            PREPARING,
+
+            /** 安装包内置但尚未释放；下一次使用会先释放（约 1.1GB，数十秒）。 */
+            NEEDS_PREPARE,
+
+            /** 设备不支持或没有任何可用模型。 */
+            UNAVAILABLE,
+        }
+
+        data class LocalModelStatus(
+            val model: LocalLlmModel,
+            /** 实际会被 LocalSummaryEngine 使用的模型（所选模型不可用时回退）。 */
+            val effectiveModel: LocalLlmModel,
+            val readiness: LocalModelReadiness,
+            /** 释放进度 0..1，仅 [LocalModelReadiness.PREPARING] 时有意义。 */
+            val progress: Float,
+        )
+
+        private val localModelStatusRaw =
+            combine(
+                settingsRepository.localLlmModelId,
+                localAiRepository.observeLlmModels(),
+            ) { selectedId, states ->
+                resolveLocalModelStatus(LocalLlmModel.fromId(selectedId), states)
+            }
+        val localModelStatus: StateFlow<LocalModelStatus> =
+            localModelStatusRaw.stateIn(
+                scope,
+                SharingStarted.Eagerly,
+                LocalModelStatus(
+                    LocalLlmModel.DEFAULT,
+                    LocalLlmModel.DEFAULT,
+                    LocalModelReadiness.NEEDS_PREPARE,
+                    0f,
+                ),
+            )
+
+        private fun resolveLocalModelStatus(
+            selected: LocalLlmModel,
+            states: Map<String, io.github.ztfang.eye.domain.repository.LocalAssetState>,
+        ): LocalModelStatus {
+            if (!localSummaryEngine.isReady()) {
+                return LocalModelStatus(selected, selected, LocalModelReadiness.UNAVAILABLE, 0f)
+            }
+            // 与 LocalSummaryEngine.resolveModel 同一顺序：所选 → 默认 1.5B → 0.5B
+            val candidates = listOf(selected, LocalLlmModel.DEFAULT, LocalLlmModel.QWEN_0_5B).distinctBy { it.id }
+            for (model in candidates) {
+                val state = states[model.id]
+                if (state?.installed == true) {
+                    return LocalModelStatus(selected, model, LocalModelReadiness.READY, 1f)
+                }
+                if (state?.downloading == true) {
+                    return LocalModelStatus(selected, model, LocalModelReadiness.PREPARING, state.progress)
+                }
+                if (model.bundled) {
+                    return LocalModelStatus(selected, model, LocalModelReadiness.NEEDS_PREPARE, 0f)
+                }
+            }
+            return LocalModelStatus(selected, selected, LocalModelReadiness.UNAVAILABLE, 0f)
+        }
+
+        /** 后台释放所选的内置模型；已就绪时立即返回，不占 IO。 */
+        private fun prepareBundledModelInBackground() {
+            scope.launch {
+                runCatching {
+                    val id = settingsRepository.localLlmModelId.first()
+                    val model = LocalLlmModel.fromId(id)
+                    if (!model.bundled) return@launch
+                    if (localAiRepository.llmModelPath(id) != null) return@launch
+                    // 用户主动删过内置模型 → 尊重这个决定，只在真正要用时再释放
+                    if (localAiRepository.isBundledModelDismissed(id)) {
+                        Log.i(TAG, "[BUNDLED_LLM] ${model.id} 已被用户删除，跳过后台释放")
+                        return@launch
+                    }
+                    if (!localSummaryEngine.isReady()) return@launch
+                    Log.i(TAG, "[BUNDLED_LLM] 后台释放内置模型 ${model.id}（${model.sizeMb}MB）")
+                    localAiRepository.ensureBundledModel(model).onFailure {
+                        Log.w(TAG, "[BUNDLED_LLM] 后台释放失败：${it.message}")
+                    }
+                }
+            }
+        }
+
+        /** 用户在弹窗里选了“本地总结”时立即开始释放，结束课堂前的几秒钟正好用上。 */
+        fun prepareLocalModelNow() {
+            val status = localModelStatus.value
+            if (status.readiness == LocalModelReadiness.NEEDS_PREPARE) {
+                scope.launch {
+                    runCatching { localAiRepository.ensureBundledModel(status.effectiveModel) }
+                }
+            }
         }
 
         private val _config = MutableStateFlow(SessionConfig())
@@ -87,6 +207,17 @@ class ClassroomSessionManager
         private val _detectedQuestion = MutableStateFlow<String?>(null)
         val detectedQuestion: StateFlow<String?> = _detectedQuestion.asStateFlow()
 
+        /** 识别到该问题时的课堂上下文快照；手动答题按钮可能隔很久才按，不能用按下时的上下文。 */
+        @Volatile
+        private var detectedQuestionContext: List<String> = emptyList()
+
+        /**
+         * 回答模式：true=自动（识别到提问立即请求 AI，现有行为）；false=手动（只识别问题，
+         * 用户点按钮才请求）。仅本次课堂有效，开始新课堂时恢复自动。
+         */
+        private val _autoAnswer = MutableStateFlow(true)
+        val autoAnswer: StateFlow<Boolean> = _autoAnswer.asStateFlow()
+
         /** 当前请求尚未结束时到达的最新提问，串行补答，不丢问题。所有读写都在 [qaSubmitLock] 内完成。 */
         private var pendingQuestion: String? = null
         private var pendingContext: List<String> = emptyList()
@@ -99,6 +230,9 @@ class ClassroomSessionManager
          * 或在 finally 弹出排队问题时与新的写入互相覆盖丢问题。
          */
         private val qaSubmitLock = Any()
+
+        /** 是否有 LLM 请求真的在飞（暂停会把 [_qaThinking] 清掉，不能用它判断并发）。 */
+        private var qaRequestInFlight = false
 
         /**
          * 从上一问开始的课堂上下文。
@@ -143,6 +277,18 @@ class ClassroomSessionManager
         private var pausedAt = 0L
         private var totalPausedMs = 0L
 
+        /**
+         * 实时稿落库的串行化。
+         *
+         * 旧实现每收一句就 `scope.launch { appendRealtimeText(...) }`：多个协程在 IO 线程池上
+         * 并发起跑，执行顺序无保证，短句可能比长句先写，最后一次写入反而是旧快照
+         * （表现为详情页少最后几句）。这里改成「只保留最新快照 + 单消费者串行写」，
+         * 收尾时再同步 flush 一次最终文本。
+         */
+        private val realtimeSaveLock = Any()
+        private var pendingRealtimeSnapshot: Pair<String, Int>? = null
+        private var realtimeSaverJob: Job? = null
+
         fun isActive(): Boolean = _activeSessionId.value != null
 
         /** 本节课已进行的有效时长（不含暂停时间）。 */
@@ -164,7 +310,8 @@ class ClassroomSessionManager
             partialQaJob?.cancel()
             partialQaJob = null
             lastPartialQuestion = null
-            _qaThinking.value = false
+            // 请求还在飞时保留 thinking，等 finally 清；否则暂停后立刻点手动按钮会并发发两次。
+            if (!qaRequestInFlight) _qaThinking.value = false
         }
 
         /** 继续课堂：恢复有效计时，音频与识别由页面重新拉起。 */
@@ -175,6 +322,8 @@ class ClassroomSessionManager
             }
             pausedAt = 0L
             _isPaused.value = false
+            // 暂停期间从手动切回自动、或切回自动后又暂停：恢复时把还没答的上一问补上。
+            answerPendingIfAuto()
         }
 
         suspend fun startSession(
@@ -190,6 +339,11 @@ class ClassroomSessionManager
                     return@withContext Result.failure(IllegalArgumentException("翻译/答题依赖实时转录，请先打开实时转录"))
                 }
                 try {
+                    // 翻译后端是“随课堂选择”的：开始页选了什么就写回全局设置，
+                    // SubtitleManager 的 translationEngine collector 会立即切换引擎。
+                    settingsRepository.setTranslationEngine(config.translationEngine)
+                    // 新课堂：清空上一节课的实时稿分块，但保留内置条目/导入讲义/扩展包。
+                    knowledgeBase.startSession()
                     val id = sessionRepository.createSession(courseName.ifBlank { "未命名课程" }, config)
                     // 录音分片先落地，再把会话标记为「进行中」。
                     // 旧实现先置 _activeSessionId 再 start 录音：start 是挂起函数，主线程可能已经
@@ -218,6 +372,8 @@ class ClassroomSessionManager
                     lastSavedText = ""
                     _answer.value = null
                     _detectedQuestion.value = null
+                    detectedQuestionContext = emptyList()
+                    _autoAnswer.value = true
                     _answerHistory.value = emptyList()
                     synchronized(qaSubmitLock) {
                         pendingQuestion = null
@@ -347,6 +503,9 @@ class ClassroomSessionManager
             if (!_config.value.transcribe) return
             val clean = text.trim()
             if (clean.isBlank()) return
+            // 本堂课全文进入本地知识库：后面的提问可以用到更早讲过的定义/公式，
+            // 而不只是最近 5 行上下文。
+            knowledgeBase.appendTranscript(clean)
             val snapshot: String
             val rows: Int
             synchronized(textLock) {
@@ -358,22 +517,73 @@ class ClassroomSessionManager
             }
             if (snapshot != lastSavedText) {
                 lastSavedText = snapshot
-                scope.launch {
-                    runCatching { sessionRepository.appendRealtimeText(id, snapshot, rows) }
-                }
+                scheduleRealtimeSave(id, snapshot, rows)
             }
 
             if (paused || !_config.value.liveQa) return
             // 先用本地规则把问题亮出来，不依赖 LLM 是否配置成功。
-            if (QuestionRuleFilter.classify(clean).isQuestion) {
+            // 自动模式用更严的门槛：每一次误报都是一次真实的 LLM 调用（云端计费、本地占 CPU），
+            // 环境噪声和“对不对 / 听懂了吗”这类口头禅不应触发答题；手动模式仍用宽松规则，
+            // 只负责把候选问题亮出来，由用户决定要不要答。
+            if (isQuestionForCurrentMode(clean)) {
                 // 只更新“疑似提问”，不撤上一问答案：新答案到达前，底部继续显示
                 // 上一个已回答的问题，避免出现空窗或“问题 A + 答案 B”错配。
+                val context = contextForFinalQuestion(clean)
+                detectedQuestionContext = context
                 _detectedQuestion.value = clean
                 Log.d(TAG, "detected question: $clean")
-                requestAnswer(clean, contextForFinalQuestion(clean))
+                // 手动模式下只识别、不请求；等用户点底部按钮再答。
+                if (_autoAnswer.value) requestAnswer(clean, context)
             } else {
                 appendQaContext(clean)
             }
+        }
+
+        /** 自动模式走严格门槛（见 [QuestionRuleFilter.isAutoAnswerable]），手动模式走宽松规则。 */
+        private fun isQuestionForCurrentMode(clean: String): Boolean =
+            if (_autoAnswer.value) {
+                QuestionRuleFilter.isAutoAnswerable(clean)
+            } else {
+                QuestionRuleFilter.classify(clean).isQuestion
+            }
+
+        /** 单消费者写实时稿：同一时刻只有一次 Room 写入，快照永远按时间顺序落库。 */
+        private fun scheduleRealtimeSave(
+            id: Long,
+            snapshot: String,
+            rows: Int,
+        ) {
+            synchronized(realtimeSaveLock) {
+                pendingRealtimeSnapshot = snapshot to rows
+                if (realtimeSaverJob?.isActive == true) return
+                realtimeSaverJob =
+                    scope.launch {
+                        while (true) {
+                            val next =
+                                synchronized(realtimeSaveLock) {
+                                    val value = pendingRealtimeSnapshot
+                                    pendingRealtimeSnapshot = null
+                                    value
+                                } ?: break
+                            runCatching { sessionRepository.appendRealtimeText(id, next.first, next.second) }
+                        }
+                    }
+            }
+        }
+
+        /** 收尾时把最终快照写进去，并等待在途写入结束，避免旧快照覆盖新文本。 */
+        private suspend fun flushRealtimeText(
+            id: Long,
+            snapshot: String,
+            rows: Int,
+        ) {
+            val job =
+                synchronized(realtimeSaveLock) {
+                    pendingRealtimeSnapshot = null
+                    realtimeSaverJob.also { realtimeSaverJob = null }
+                }
+            job?.cancelAndJoin()
+            runCatching { sessionRepository.appendRealtimeText(id, snapshot, rows) }
         }
 
         /**
@@ -391,16 +601,22 @@ class ClassroomSessionManager
         private fun requestAnswer(
             question: String,
             context: List<String> = emptyList(),
+            manual: Boolean = false,
         ) {
             if (_isPaused.value) return
             synchronized(qaSubmitLock) {
-                if (_qaThinking.value) {
+                // 手动模式下自动路径（final/partial）可能刚好在切换前跑进来，这里再拦一次。
+                if (!manual && !_autoAnswer.value) return
+                if (_qaThinking.value || qaRequestInFlight) {
+                    // 手动按钮只答“上一问”，不排队：按钮按下时已有请求在跑，直接忽略。
+                    if (manual) return
                     pendingQuestion = question
                     pendingContext = context
                     Log.d(TAG, "queue question while answering: $question context=${context.size}")
                     return
                 }
                 _qaThinking.value = true
+                qaRequestInFlight = true
             }
             scope.launch {
                 try {
@@ -408,7 +624,16 @@ class ClassroomSessionManager
                     // 暂停期间返回的旧答案不再上屏，避免“暂停了还在答题”。
                     if (result != null && !_isPaused.value) {
                         synchronized(qaSubmitLock) {
-                            if (pendingQuestion == null) {
+                            // 只在这条答案仍对应当前“上一问”时才回写；手动答题期间老师
+                            // 又问了新问题（detectedQuestion 已换成 B）时不能覆盖 B。
+                            val current = _detectedQuestion.value?.trim().orEmpty()
+                            val stillCurrent =
+                                current.isEmpty() ||
+                                    QuestionRuleFilter.similar(
+                                        QuestionRuleFilter.normalize(current),
+                                        QuestionRuleFilter.normalize(question),
+                                    )
+                            if (pendingQuestion == null && stillCurrent) {
                                 _detectedQuestion.value = result.question.ifBlank { question }
                             }
                         }
@@ -421,18 +646,36 @@ class ClassroomSessionManager
                         Log.d(TAG, "answer ready confidence=${result.confidence} chars=${result.answer.length}")
                     } else {
                         Log.d(TAG, "no answer for: $question context=${context.size}")
-                        // LLM 判定这不是提问（或该句被去重/节流）。若此前还没有答案，
-                        // 撤掉“识别到提问”卡片，避免把“请问一下大家”这类过渡语
-                        // 误显示成“本题没有生成答案”。有排队问题时保留它。
-                        // 注意：引擎异常（网络/配置）不走这里而是进 catch，卡片保留并提示一次。
-                        if (_answer.value == null) {
+                        // 手动按钮是用户明确要答案：保留问题卡片，并提示这次没生成，
+                        // 否则按钮会连点却毫无反馈。
+                        if (manual) {
+                            val current = _detectedQuestion.value?.trim().orEmpty()
+                            if (current.isEmpty() ||
+                                QuestionRuleFilter.similar(
+                                    QuestionRuleFilter.normalize(current),
+                                    QuestionRuleFilter.normalize(question),
+                                )
+                            ) {
+                                _detectedQuestion.value = question
+                                _events.tryEmit(
+                                    io.github.ztfang.eye.session.ClassroomEvent.Message(
+                                        "AI 没有生成答案，请检查 API 设置后再试",
+                                    ),
+                                )
+                            }
+                        } else if (_answer.value == null) {
+                            // LLM 判定这不是提问（或该句被去重/节流）。若此前还没有答案，
+                            // 撤掉“识别到提问”卡片，避免把“请问一下大家”这类过渡语
+                            // 误显示成“本题没有生成答案”。有排队问题时保留它。
+                            // 注意：引擎异常（网络/配置）不走这里而是进 catch，卡片保留并提示一次。
                             _detectedQuestion.value = synchronized(qaSubmitLock) { pendingQuestion }
                         }
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "question answering failed", e)
-                    // 答题失败绝不影响字幕与录音；同一节课只提示一次，避免刷屏。
-                    if (!qaErrorNotified) {
+                    // 答题失败绝不影响字幕与录音；自动模式同一节课只提示一次，避免刷屏；
+                    // 手动模式每次按下都要有反馈。
+                    if (manual || !qaErrorNotified) {
                         qaErrorNotified = true
                         _events.tryEmit(
                             ClassroomEvent.Message("答题不可用：${e.message ?: "请检查 API 设置"}"),
@@ -442,6 +685,7 @@ class ClassroomSessionManager
                     var next: String? = null
                     var nextContext: List<String> = emptyList()
                     synchronized(qaSubmitLock) {
+                        qaRequestInFlight = false
                         _qaThinking.value = false
                         next = pendingQuestion
                         nextContext = pendingContext
@@ -467,7 +711,7 @@ class ClassroomSessionManager
             if (!_config.value.liveQa) return
             val clean = text.trim()
             if (clean.length < 6) return
-            if (!QuestionRuleFilter.classify(clean).isQuestion) return
+            if (!isQuestionForCurrentMode(clean)) return
 
             val now = System.currentTimeMillis()
             if (clean == lastPartialQuestion && now - lastPartialQuestionAt < 8_000L) return
@@ -478,16 +722,18 @@ class ClassroomSessionManager
                 scope.launch {
                     delay(PARTIAL_QA_DEBOUNCE_MS)
                     if (!isActive() || _isPaused.value || !_config.value.liveQa) return@launch
-                    _detectedQuestion.value = clean
                     val context = contextForPartialQuestion(clean)
+                    detectedQuestionContext = context
+                    _detectedQuestion.value = clean
                     Log.d(TAG, "partial question: $clean context=${context.size}")
-                    requestAnswer(clean, context)
+                    if (_autoAnswer.value) requestAnswer(clean, context)
                 }
         }
 
         fun clearAnswer() {
             _answer.value = null
             _detectedQuestion.value = null
+            detectedQuestionContext = emptyList()
             _answerHistory.value = emptyList()
             synchronized(qaSubmitLock) {
                 pendingQuestion = null
@@ -497,6 +743,52 @@ class ClassroomSessionManager
             partialQaJob = null
             lastPartialQuestion = null
             clearQaContext()
+        }
+
+        /**
+         * 切换自动/手动回答。
+         *
+         * 自动→手动：丢弃已排队但还没开始的自动提问，正在生成的那一条允许完成。
+         * 手动→自动：如果当前有一个还没回答的“上一问”，立刻补答，避免切回自动后
+         * 要等老师再问一句才恢复。
+         */
+        fun setAutoAnswer(enabled: Boolean) {
+            if (_autoAnswer.value == enabled) return
+            _autoAnswer.value = enabled
+            if (!enabled) {
+                synchronized(qaSubmitLock) {
+                    pendingQuestion = null
+                    pendingContext = emptyList()
+                }
+                return
+            }
+            answerPendingIfAuto()
+        }
+
+        /** 自动模式下，把「已识别但还没答」的上一问补答；已答过的不重复扣费。 */
+        private fun answerPendingIfAuto() {
+            if (!_autoAnswer.value || _isPaused.value || !_config.value.liveQa) return
+            if (_qaThinking.value || qaRequestInFlight) return
+            val question = _detectedQuestion.value?.trim().orEmpty()
+            if (question.isEmpty()) return
+            val normalized = QuestionRuleFilter.normalize(question)
+            if (_answerHistory.value.any {
+                    QuestionRuleFilter.similar(QuestionRuleFilter.normalize(it.question), normalized)
+                }
+            ) {
+                return
+            }
+            requestAnswer(question, detectedQuestionContext)
+        }
+
+        /** 手动模式：用户按下按钮，才用识别到的上一问去请求 AI。 */
+        fun answerLatestQuestion() {
+            if (!isActive() || _isPaused.value || !_config.value.liveQa) return
+            if (_qaThinking.value) return
+            val question = _detectedQuestion.value?.trim().orEmpty()
+            if (question.isEmpty()) return
+            Log.d(TAG, "manual answer requested: $question context=${detectedQuestionContext.size}")
+            requestAnswer(question, detectedQuestionContext, manual = true)
         }
 
         /** 供 UI 调用：收尾任务跑在 Manager 自己的 IO scope，页面销毁不会取消上传/总结。 */
@@ -511,8 +803,11 @@ class ClassroomSessionManager
             scope.launch { retranscribe(sessionId) }
         }
 
-        fun summarizeAsync(sessionId: Long) {
-            scope.launch { regenerateSummary(sessionId) }
+        fun summarizeAsync(
+            sessionId: Long,
+            backend: SummaryBackend = SummaryBackend.CLOUD,
+        ) {
+            scope.launch { regenerateSummary(sessionId, backend) }
         }
 
         fun exportAsync(sessionId: Long) {
@@ -549,7 +844,7 @@ class ClassroomSessionManager
                     snapshot = textBuffer.toString()
                     rows = rowCount
                 }
-                runCatching { sessionRepository.appendRealtimeText(id, snapshot, rows) }
+                flushRealtimeText(id, snapshot, rows)
 
                 var audioPath: String? = null
                 var audioSize = 0L
@@ -571,7 +866,15 @@ class ClassroomSessionManager
                 _sessionStartedAt.value = null
                 totalPausedMs = 0L
                 pausedAt = 0L
+                // 本地模型占 1–2GB 内存，课堂结束后异步卸载；但本地总结马上要用同一个
+                // LocalLlmRuntime，先 release 会立刻触发一次 1.1GB 重新加载。等总结跑完再卸。
+                val keepLocalRuntimeForSummary =
+                    tasks.generateSummary && tasks.summaryBackend == SummaryBackend.LOCAL
+                if (!keepLocalRuntimeForSummary) {
+                    scope.launch { runCatching { questionAnswer.release() } }
+                }
 
+                var exportPath: String? = null
                 try {
                     if (tasks.cloudReTranscribe) {
                         if (audioPath == null) {
@@ -581,9 +884,8 @@ class ClassroomSessionManager
                         }
                     }
                     if (tasks.generateSummary) {
-                        regenerateSummary(id)
+                        regenerateSummary(id, tasks.summaryBackend)
                     }
-                    var exportPath: String? = null
                     if (tasks.exportMarkdown) {
                         // 导出失败以前被静默吞掉（课程名含 / : 等非法字符时文件写不出来），
                         // 用户以为已经导出。现在明确提示，课堂本身仍然正常结束。
@@ -591,16 +893,22 @@ class ClassroomSessionManager
                             .onSuccess { exportPath = it }
                             .onFailure { _events.tryEmit(ClassroomEvent.Message("导出 Markdown 失败：${it.message ?: "未知错误"}")) }
                     }
-                    if (tasks.deleteAudio && audioPath != null) {
-                        audioPath?.let { runCatching { File(it).delete() } }
+                    val audioToDelete = audioPath
+                    if (tasks.deleteAudio && audioToDelete != null) {
+                        runCatching { File(audioToDelete).delete() }
                         sessionRepository.deleteAudio(id)
                     }
-                    _events.tryEmit(ClassroomEvent.Finished(id, exportPath))
                     Result.success(id)
                 } catch (e: Exception) {
                     _events.tryEmit(ClassroomEvent.Message("收尾任务失败：${e.message}"))
                     Result.success(id)
                 } finally {
+                    // Finished 必须在 finally 里发：旧实现放在 try 末尾，一旦转写/总结抛异常
+                    // 就再也发不出去，全屏课堂的“正在结束”遮罩会永远停在屏幕上，返回键也被吞掉。
+                    _events.tryEmit(ClassroomEvent.Finished(id, exportPath))
+                    if (keepLocalRuntimeForSummary) {
+                        scope.launch { runCatching { questionAnswer.release() } }
+                    }
                     _progress.value = null
                 }
             }
@@ -647,8 +955,12 @@ class ClassroomSessionManager
             }
 
         /** 生成 / 重新生成课程总结。优先用精修稿，没有就用实时稿。 */
-        suspend fun regenerateSummary(sessionId: Long): Result<LectureSummary> =
+        suspend fun regenerateSummary(
+            sessionId: Long,
+            backend: SummaryBackend = SummaryBackend.CLOUD,
+        ): Result<LectureSummary> =
             withContext(Dispatchers.IO) {
+                val useLocal = backend == SummaryBackend.LOCAL
                 try {
                     val session = sessionRepository.getSession(sessionId)
                         ?: return@withContext Result.failure(IllegalArgumentException("会话不存在"))
@@ -656,34 +968,73 @@ class ClassroomSessionManager
                         session.refinedText?.takeIf { it.isNotBlank() }
                             ?: session.realtimeText.takeIf { it.isNotBlank() }
                             ?: return@withContext Result.failure(IllegalStateException("这节课没有可总结的文字"))
-                    if (!summarizeLecture.isReady()) {
-                        val msg = "尚未配置大模型，无法生成总结"
-                        _events.tryEmit(ClassroomEvent.Message(msg))
-                        return@withContext Result.failure(IllegalStateException(msg))
+                    if (useLocal) {
+                        if (!localSummaryEngine.isReady()) {
+                            // isReady 只代表设备支持；本地模型没下载时这里以前也说“设备不支持”，
+                            // 把“去设置下载 1.1GB 模型”这一条真正可行的出路藏掉了。
+                            val msg = "本地总结暂不可用：请到「设置 → 本地模型」下载模型，或改用云端总结"
+                            _events.tryEmit(ClassroomEvent.Message(msg))
+                            return@withContext Result.failure(IllegalStateException(msg))
+                        }
+                    } else {
+                        if (!summarizeLecture.isReady()) {
+                            val msg = "尚未配置大模型，无法生成总结"
+                            _events.tryEmit(ClassroomEvent.Message(msg))
+                            return@withContext Result.failure(IllegalStateException(msg))
+                        }
+                        // SummarizeLectureUseCase.isReady() 恒为 true；真正的门闩是 API Key / URL。
+                        // 没配大模型时直接给出可操作的提示，而不是把请求发出去收回 401 再报“总结失败”。
+                        if (!settingsRepository.isLlmConfigReady.first()) {
+                            val msg = "尚未配置大模型，无法生成总结（设置 → API 设置）"
+                            _events.tryEmit(ClassroomEvent.Message(msg))
+                            return@withContext Result.failure(IllegalStateException(msg))
+                        }
                     }
-                    // SummarizeLectureUseCase.isReady() 恒为 true；真正的门闩是 API Key / URL。
-                    // 没配大模型时直接给出可操作的提示，而不是把请求发出去收回 401 再报“总结失败”。
-                    if (!settingsRepository.isLlmConfigReady.first()) {
-                        val msg = "尚未配置大模型，无法生成总结（设置 → API 设置）"
-                        _events.tryEmit(ClassroomEvent.Message(msg))
-                        return@withContext Result.failure(IllegalStateException(msg))
-                    }
-                    _progress.value = SessionProgress("正在生成总结", 0.02f)
+                    val label =
+                        when {
+                            !useLocal -> "正在生成总结"
+                            // 模型还在从安装包释放时如实说明，不要让用户盯着“生成总结”等一分钟
+                            localModelStatus.value.readiness == LocalModelReadiness.READY ->
+                                "正在本地生成总结（离线，不上传）"
+                            else -> "正在释放内置模型，随后本地生成总结"
+                        }
+                    _progress.value = SessionProgress(label, 0.02f)
                     val summary =
-                        summarizeLecture.summarize(text) { fraction ->
-                            _progress.value = SessionProgress("正在生成总结", 0.02f + fraction * 0.9f)
-                        }.getOrElse {
+                        (
+                            if (useLocal) {
+                                summarizeLecture.summarize(
+                                    selected = localSummaryEngine,
+                                    transcript = text,
+                                    chunkSize = SummarizeLectureUseCase.LOCAL_CHUNK_SIZE,
+                                    reduceBatchSize = SummarizeLectureUseCase.LOCAL_REDUCE_BATCH,
+                                ) { fraction ->
+                                    _progress.value = SessionProgress(label, 0.02f + fraction * 0.9f)
+                                }
+                            } else {
+                                summarizeLecture.summarize(text) { fraction ->
+                                    _progress.value = SessionProgress(label, 0.02f + fraction * 0.9f)
+                                }
+                            }
+                        ).getOrElse {
                             _progress.value = null
                             _events.tryEmit(ClassroomEvent.Message("总结失败：${it.message}"))
                             return@withContext Result.failure(it)
                         }
                     sessionRepository.saveSummary(sessionId, SummaryCodec.encode(summary))
                     _progress.value = null
-                    _events.tryEmit(ClassroomEvent.Message("课程总结已生成"))
+                    _events.tryEmit(
+                        ClassroomEvent.Message(if (useLocal) "课程总结已生成（本地，未上传）" else "课程总结已生成"),
+                    )
                     Result.success(summary)
                 } catch (e: Exception) {
                     _progress.value = null
                     Result.failure(e)
+                } finally {
+                    // 详情页手动点「本地总结」时没有课堂收尾流程替它卸模型：1.2GB 的本地模型
+                    // 会一直常驻后台（实测 PSS 2.2GB），直到下次课堂结束才释放。用完即卸。
+                    if (useLocal && _activeSessionId.value == null) {
+                        scope.launch { runCatching { questionAnswer.release() } }
+                    }
                 }
             }
 
@@ -693,7 +1044,9 @@ class ClassroomSessionManager
                     val session = sessionRepository.getSession(sessionId)
                         ?: return@withContext Result.failure(IllegalArgumentException("会话不存在"))
                     val summary = SummaryCodec.decode(session.summaryJson)
-                    val dir = (context.getExternalFilesDir("exports") ?: File(context.filesDir, "exports"))
+                    // 目录名必须与 res/xml/file_paths.xml 里的 <external-files-path path="Exports/"> 完全一致：
+                    // 以前写成小写 exports，FileProvider 匹配不到，分享时会直接抛 IllegalArgumentException。
+                    val dir = (context.getExternalFilesDir("Exports") ?: File(context.filesDir, "Exports"))
                         .apply { mkdirs() }
                     val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(session.startedAt))
                     // 课程名是用户随手输入的，可能含 / \ : * ? " < > | 等文件名非法字符，
@@ -719,6 +1072,22 @@ class ClassroomSessionManager
                     Result.success(Unit)
                 } catch (e: Exception) {
                     Result.failure(e)
+                }
+            }
+
+        /** 重命名课程。空名回落为“未命名课程”；进行中的课堂同时更新标题栏。 */
+        suspend fun renameSession(
+            sessionId: Long,
+            newName: String,
+        ): Result<Unit> =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = newName.trim().ifBlank { "未命名课程" }.take(40)
+                    sessionRepository.renameSession(sessionId, name)
+                    if (_activeSessionId.value == sessionId) {
+                        _courseName.value = name
+                        currentCourseName = name
+                    }
                 }
             }
 
@@ -766,9 +1135,19 @@ class ClassroomSessionManager
                         runCatching { merged.delete() }
                     }
                     val audio = if (mergedOk && merged.exists() && merged.length() > 0) merged else shards.last()
+                    // MediaMetadataRetriever 偶尔读不出合并文件的时长（返回 0），
+                    // 旧实现直接把 0 写库，首页就会出现「0 秒 · 17 句」这种自相矛盾的记录。
+                    // 读不出来时按“开始时间到现在”兜底，最多按 6 小时截断，避免隔天启动算出离谱值。
+                    val measured = estimateDurationMs(audio)
+                    val duration =
+                        if (measured > 1000L) {
+                            measured
+                        } else {
+                            (System.currentTimeMillis() - session.startedAt).coerceIn(0L, 6 * 60 * 60 * 1000L)
+                        }
                     sessionRepository.finishSession(
                         session.id,
-                        estimateDurationMs(audio),
+                        duration,
                         audio.absolutePath,
                         audio.length(),
                         "REVIEW",
@@ -808,8 +1187,8 @@ class ClassroomSessionManager
                 // 录音只写文件名和大小：以前写 audioPath 会把
                 // /data/user/0/io.github.ztfang.eye/... 这种设备内部路径导进 Markdown，
                 // 拿到文件的人（PC、其他 App）根本打不开，也算内部路径泄露。
-                if (session.audioPath != null) {
-                    appendLine("- 录音：${File(session.audioPath).name}（${formatSize(session.audioSizeBytes)}）")
+                session.audioPath?.let { path ->
+                    appendLine("- 录音：${File(path).name}（${formatSize(session.audioSizeBytes)}）")
                 }
                 appendLine()
                 if (!summary.isEmpty()) {

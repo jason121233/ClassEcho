@@ -69,6 +69,12 @@ interface SessionDao {
     @Query("DELETE FROM tb_lecture_session WHERE id = :id")
     suspend fun deleteSession(id: Long)
 
+    @Query("UPDATE tb_lecture_session SET courseName = :courseName WHERE id = :id")
+    suspend fun renameSession(
+        id: Long,
+        courseName: String,
+    )
+
     @Query("DELETE FROM tb_transcript_segment WHERE sessionId = :id")
     suspend fun deleteSegments(id: Long)
 

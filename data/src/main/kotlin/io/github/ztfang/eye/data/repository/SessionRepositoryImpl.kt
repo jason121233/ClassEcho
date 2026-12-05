@@ -81,6 +81,11 @@ class SessionRepositoryImpl
             dao.deleteSession(id)
         }
 
+        override suspend fun renameSession(
+            id: Long,
+            courseName: String,
+        ) = dao.renameSession(id, courseName)
+
         override suspend fun addSegment(segment: TranscriptSegment) {
             dao.insertSegment(
                 TranscriptSegmentEntity(

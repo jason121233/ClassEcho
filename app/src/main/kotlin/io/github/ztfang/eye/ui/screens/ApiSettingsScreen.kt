@@ -64,11 +64,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.ztfang.eye.R
+import io.github.ztfang.eye.domain.model.AiBackend
+import io.github.ztfang.eye.domain.model.LocalLlmModel
+import io.github.ztfang.eye.engine.qa.LocalLlmRuntimeState
 import io.github.ztfang.eye.engine.translation.llm.LLMProvider
 import io.github.ztfang.eye.engine.translation.llm.LlmModelNames
+import io.github.ztfang.eye.ui.components.AiSourceSelector
 import io.github.ztfang.eye.ui.theme.Dimens
 import io.github.ztfang.eye.viewmodel.SettingsViewModel
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +99,13 @@ fun ApiSettingsScreen(
     val currentApiUrl by settingsViewModel.llmUrl.collectAsStateWithLifecycle(initialValue = "")
     val currentModelName by settingsViewModel.llmModel.collectAsStateWithLifecycle(initialValue = "")
     val sharedScopes by settingsViewModel.sharedApiScopes.collectAsStateWithLifecycle(initialValue = "")
+    val aiBackend by settingsViewModel.aiBackend.collectAsStateWithLifecycle(initialValue = AiBackend.CLOUD)
+    val localLlmModelId by settingsViewModel.localLlmModelId.collectAsStateWithLifecycle(initialValue = LocalLlmModel.DEFAULT.id)
+    val localLlmStates by settingsViewModel.localLlmStates.collectAsStateWithLifecycle()
+    val localRuntimeState by settingsViewModel.localRuntimeState.collectAsStateWithLifecycle()
+    val localSupported = localRuntimeState !is LocalLlmRuntimeState.Unsupported
+    val selectedLocalModel = LocalLlmModel.fromId(localLlmModelId)
+    val localInstalled = localLlmStates[localLlmModelId]?.installed == true
 
     var selectedProvider by rememberSaveable {
         mutableStateOf(
@@ -187,6 +199,15 @@ fun ApiSettingsScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.ScreenPaddingH),
             verticalArrangement = Arrangement.spacedBy(Dimens.PersonalizationSectionGap),
         ) {
+            AiSourceCard(
+                selected = aiBackend,
+                localSupported = localSupported,
+                localInstalled = localInstalled,
+                localModelName = selectedLocalModel.shortName,
+                runtimeState = localRuntimeState,
+                onSelect = settingsViewModel::selectAiBackend,
+            )
+
             // Provider
             ProviderSelector(
                 selected = selectedProvider,
@@ -976,6 +997,79 @@ private fun ApiInputCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun AiSourceCard(
+    selected: AiBackend,
+    localSupported: Boolean,
+    localInstalled: Boolean,
+    localModelName: String,
+    runtimeState: LocalLlmRuntimeState,
+    onSelect: (AiBackend) -> Unit,
+) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Dimens.CornerLg))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), RoundedCornerShape(Dimens.CornerLg))
+                .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "AI 来源",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text =
+                    when {
+                        !localSupported -> "本机仅支持云端"
+                        selected == AiBackend.LOCAL && localInstalled -> "本地 · $localModelName"
+                        selected == AiBackend.LOCAL -> "本地 · 待启用"
+                        else -> "云端 API"
+                    },
+                style = MaterialTheme.typography.labelSmall,
+                color =
+                    if (selected == AiBackend.LOCAL) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        AiSourceSelector(
+            selected = selected,
+            localSupported = localSupported,
+            onSelect = onSelect,
+        )
+        Text(
+            text =
+                when {
+                    selected == AiBackend.CLOUD ->
+                        "课堂答题走云端模型，速度更快，按 API 用量计费。"
+                    !localSupported ->
+                        "本地模型需要 Android 9+ 且 arm64 设备；当前设备请继续用云端。"
+                    runtimeState is LocalLlmRuntimeState.Loading ->
+                        "正在把 ${localModelName} 加载进内存，首次约 5–20 秒…"
+                    runtimeState is LocalLlmRuntimeState.Error ->
+                        "本地模型加载失败：${runtimeState.message}。可到「设置 → 本地模型」重新启用或释放内存。"
+                    localInstalled ->
+                        "已启用 ${localModelName}：问答完全离线，不产生 API 费用；首次答题会把模型加载进内存。"
+                    else ->
+                        "本地模型尚未启用。选择后将自动从安装包准备，或到「设置 → 本地模型」手动选择档位。"
+                },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 18.sp,
+        )
     }
 }
 

@@ -211,7 +211,13 @@ class ModelPreparer
                 }
             }
 
-            val ready = enc.exists() && dec.exists() && join.exists() && tok.exists() && tok.length() > 0L
+            val ready =
+                if (model.offline) {
+                    // 离线单文件模型：model.int8.onnx + tokens.txt
+                    enc.exists() && enc.length() > 0L && tok.exists() && tok.length() > 0L
+                } else {
+                    enc.exists() && dec.exists() && join.exists() && tok.exists() && tok.length() > 0L
+                }
             if (!ready) {
                 Log.e(
                     TAG,
