@@ -1,0 +1,28 @@
+# NOTICE
+
+课堂回声 / ClassEcho
+Copyright (c) 2026 王则翔 (GitHub: jason121233)
+
+This project is a derivative work based on **EyeOpener-Translator**
+(https://github.com/zt-Fang/EyeOpener-Translator), whose original code is
+licensed under the Apache License, Version 2.0. A copy of that license is
+included at `LICENSES/Apache-2.0.txt`.
+
+Original and modified portions created for ClassEcho are licensed under the
+PolyForm Noncommercial License 1.0.0 (see `LICENSE`). The project as a whole
+is source-available and may not be used for commercial purposes.
+
+Third-party components include, but are not limited to:
+
+- sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx), Apache-2.0
+- ONNX Runtime (https://github.com/microsoft/onnxruntime), MIT
+- Silero VAD (https://github.com/snakers4/silero-vad), MIT
+- Vosk (https://github.com/alphacep/vosk-api), Apache-2.0
+- Google ML Kit (https://developers.google.com/ml-kit), Google APIs Terms
+- AndroidX / Jetpack Compose / Kotlin, Apache-2.0
+- X-ASR model (https://github.com/Gilgamesh-J/X-ASR), Apache-2.0
+- NVIDIA Nemotron 3.5 ASR Streaming 0.6B
+  (https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b), OpenMDW-1.1
+
+Each component remains under its own license and copyright. This NOTICE does
+not replace the license text shipped with any third-party component.

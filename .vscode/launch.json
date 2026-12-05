@@ -1,0 +1,23 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "name": "Android: 调试课堂回声（真机/模拟器）",
+      "request": "attach",
+      "hostName": "localhost",
+      "port": 8700,
+      "projectName": "app",
+      "preLaunchTask": "android: deploy debug"
+    },
+    {
+      "type": "java",
+      "name": "Android: 仅附加到已运行的 App",
+      "request": "attach",
+      "hostName": "localhost",
+      "port": 8700,
+      "projectName": "app",
+      "preLaunchTask": "android: forward jdwp"
+    }
+  ]
+}

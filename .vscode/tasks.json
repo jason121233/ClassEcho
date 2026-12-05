@@ -1,0 +1,134 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "android: build debug",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "$env:JAVA_HOME='C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2'; $env:ANDROID_HOME='C:\\dev\\android-sdk'; $env:ANDROID_SDK_ROOT='C:\\dev\\android-sdk'; $env:Path=\"$env:JAVA_HOME\\bin;$env:ANDROID_HOME\\platform-tools;$env:Path\"; Set-Location 'C:\\dev\\class-echo'; .\\gradlew.bat :app:assembleDebug"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "android: install debug",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "$env:JAVA_HOME='C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2'; $env:ANDROID_HOME='C:\\dev\\android-sdk'; $env:ANDROID_SDK_ROOT='C:\\dev\\android-sdk'; $env:Path=\"$env:JAVA_HOME\\bin;$env:ANDROID_HOME\\platform-tools;$env:Path\"; Set-Location 'C:\\dev\\class-echo'; .\\gradlew.bat :app:installDebug"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "android: launch",
+      "type": "shell",
+      "command": "C:\\dev\\android-sdk\\platform-tools\\adb.exe",
+      "args": [
+        "shell",
+        "am",
+        "start",
+        "-n",
+        "io.github.ztfang.eye/.MainActivity"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "android: wait 3s",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-NoProfile", "-Command", "Start-Sleep -Seconds 3"],
+      "problemMatcher": []
+    },
+    {
+      "label": "android: deploy debug",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "android: build debug",
+        "android: install debug",
+        "android: launch",
+        "android: wait 3s"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "android: forward jdwp",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "C:\\dev\\class-echo\\tools\\vscode\\forward-jdwp.ps1"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "android: unit test",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "$env:JAVA_HOME='C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2'; $env:ANDROID_HOME='C:\\dev\\android-sdk'; $env:ANDROID_SDK_ROOT='C:\\dev\\android-sdk'; $env:Path=\"$env:JAVA_HOME\\bin;$env:ANDROID_HOME\\platform-tools;$env:Path\"; Set-Location 'C:\\dev\\class-echo'; .\\gradlew.bat testDebugUnitTest"
+      ],
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "android: lint",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "$env:JAVA_HOME='C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2'; $env:ANDROID_HOME='C:\\dev\\android-sdk'; $env:ANDROID_SDK_ROOT='C:\\dev\\android-sdk'; $env:Path=\"$env:JAVA_HOME\\bin;$env:ANDROID_HOME\\platform-tools;$env:Path\"; Set-Location 'C:\\dev\\class-echo'; .\\gradlew.bat :app:lintDebug"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "android: clean",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "$env:JAVA_HOME='C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2'; $env:ANDROID_HOME='C:\\dev\\android-sdk'; $env:ANDROID_SDK_ROOT='C:\\dev\\android-sdk'; Set-Location 'C:\\dev\\class-echo'; .\\gradlew.bat clean"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "android: logcat",
+      "type": "shell",
+      "command": "C:\\dev\\android-sdk\\platform-tools\\adb.exe",
+      "args": ["logcat", "-v", "time"],
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "android: devices",
+      "type": "shell",
+      "command": "C:\\dev\\android-sdk\\platform-tools\\adb.exe",
+      "args": ["devices", "-l"],
+      "problemMatcher": []
+    }
+  ]
+}

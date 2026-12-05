@@ -1,0 +1,34 @@
+{
+  // Java 语言服务器与调试器使用 JDK 17；Gradle 构建本身由 toolchain 21 执行
+  "java.jdt.ls.java.home": "C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2",
+  "java.configuration.runtimes": [
+    {
+      "name": "JavaSE-17",
+      "path": "C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2",
+      "default": true
+    }
+  ],
+  "java.import.gradle.enabled": true,
+  "java.import.gradle.wrapper.enabled": true,
+  "java.import.gradle.java.home": "C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2",
+  "gradle.java.home": "C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2",
+  "gradle.nestedProjects": true,
+  "gradle.useWrapper": true,
+  "kotlin.languageServer.enabled": true,
+  "kotlin.languageServer.debugAttach.autoAttach": false,
+  "files.watcherExclude": {
+    "**/build/**": true,
+    "**/.gradle/**": true,
+    "**/.kotlin/**": true
+  },
+  "search.exclude": {
+    "**/build": true,
+    "**/.gradle": true,
+    "**/.kotlin": true
+  },
+  "terminal.integrated.env.windows": {
+    "JAVA_HOME": "C:\\dev\\_setup\\jdk17\\jdk-17.0.21.1+2",
+    "ANDROID_HOME": "C:\\dev\\android-sdk",
+    "ANDROID_SDK_ROOT": "C:\\dev\\android-sdk"
+  }
+}
