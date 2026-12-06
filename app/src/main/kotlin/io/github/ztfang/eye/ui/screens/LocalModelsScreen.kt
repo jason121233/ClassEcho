@@ -807,7 +807,16 @@ private fun LocalAnswerSection(
             )
         }
         Text(
-            "0.5B / 1.5B 已内置在安装包，首次启用只需本机复制；3B 体积更大，按需下载。",
+            // 全量版内置 0.5B+1.5B，精简版只有 0.5B —— 这句话必须跟着安装包里的实际内容走
+            run {
+                val bundledIds = LocalLlmModel.entries.filter { it.bundled }
+                if (bundledIds.isEmpty()) {
+                    "本安装包未内置任何答题模型，全部按需下载；下载完成后才能切到「本地模型」。"
+                } else {
+                    val names = bundledIds.joinToString(" / ") { it.shortName }
+                    "本安装包已内置 $names，首次启用只需本机复制；其余档位体积更大，按需下载。"
+                }
+            },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
         )
@@ -1089,7 +1098,8 @@ private fun LocalLlmModelCard(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        model.displayName,
+                        // 「默认」跟着当前安装包实际可用的档位走：全量版是 1.5B，精简版是 0.5B
+                        if (model == LocalLlmModel.DEFAULT) "${model.displayName}（默认）" else model.displayName,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,

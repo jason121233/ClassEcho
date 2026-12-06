@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 本地 LLM AAR 的 minSdk 为 28；app 保持 24，仅 28+ 设备允许使用本地模型 -->
-    <uses-sdk tools:overrideLibrary="net.ladenthin.llama.android" />
+    <!-- minSdk 已与本地 LLM AAR（net.ladenthin.llama）对齐到 28，
+         不再用 tools:overrideLibrary 强行绕过，避免 API 24–27 设备上
+         类校验 / NoClassDefFoundError 的未定义行为。 -->
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />

@@ -87,6 +87,18 @@
     <string name="settings_row_feedback">Feedback</string>
     <string name="settings_row_check_update">Check Update</string>
 
+    <!-- Feedback dialog -->
+    <string name="feedback_title">Feedback</string>
+    <string name="feedback_hint">Sent straight to %1$s, with device model, system version and the latest crash log attached automatically.</string>
+    <string name="feedback_placeholder">Describe the problem or the feature you want…</string>
+    <string name="feedback_contact_hint">Contact (optional, for a reply)</string>
+    <string name="feedback_send">Send Email</string>
+    <string name="feedback_copy">Copy</string>
+    <string name="feedback_copied">Copied — paste it into QQ or WeChat and send it to me</string>
+    <string name="feedback_copy_failed">Copy failed, long-press the text box to select manually</string>
+    <string name="feedback_opened">Mail app opened — tap Send after checking the content</string>
+    <string name="feedback_no_mail_app">No mail app found. The feedback was copied — paste it into QQ or WeChat and send it to me</string>
+
     <!-- Cloud Translation Settings -->
     <string name="cloud_title">Cloud Translation</string>
     <string name="cloud_back_cd">Back</string>
@@ -253,13 +265,13 @@
 
     <!-- Onboarding - Welcome Page -->
     <string name="onboarding_welcome_title">Welcome to %1$s</string>
-    <string name="onboarding_welcome_subtitle">Real-time Voice Translation Subtitles</string>
-    <string name="onboarding_feature_subtitles_title">Real-time Subtitles</string>
-    <string name="onboarding_feature_subtitles_desc">Translate as you watch. Real-time speech-to-text and translation in any app</string>
-    <string name="onboarding_feature_engines_title">Multiple Engines</string>
-    <string name="onboarding_feature_engines_desc">Local (offline) / Cloud / AI translation, switch as needed</string>
-    <string name="onboarding_feature_langs_title">Multi-language Support</string>
-    <string name="onboarding_feature_langs_desc">Supports Chinese, English, Japanese, Korean and dozens more languages</string>
+    <string name="onboarding_welcome_subtitle">Live class transcript · Subtitles · AI answers</string>
+    <string name="onboarding_feature_subtitles_title">Live Class Transcript</string>
+    <string name="onboarding_feature_subtitles_desc">Mic or in-app audio, text appears as people speak, with optional floating subtitles</string>
+    <string name="onboarding_feature_engines_title">On-device AI Answers</string>
+    <string name="onboarding_feature_engines_desc">0.5B / 1.5B models run on the phone: answers work offline, no API cost</string>
+    <string name="onboarding_feature_langs_title">Automatic Class Notes</string>
+    <string name="onboarding_feature_langs_desc">Transcript, AI summary and Q&amp;A are saved together and stay in History</string>
 
     <!-- Onboarding - Language Selection -->
     <string name="onboarding_lang_title">Language Selection</string>
@@ -267,24 +279,24 @@
     <string name="onboarding_lang_source">Source (Recognition)</string>
     <string name="onboarding_lang_target">Target (Translation)</string>
     <string name="onboarding_lang_tip_title">Quick Tips for Translation Engines</string>
-    <string name="onboarding_lang_tip_local">Local: requires Google Play Services to download offline models on first use</string>
-    <string name="onboarding_lang_tip_cloud">Cloud: choose from Papago / Baidu / DeepL / Azure, API Key required</string>
-    <string name="onboarding_lang_tip_ai">AI: context-aware with smart polishing, configure LLM Key in AI Translation</string>
-    <string name="onboarding_lang_tip_asr">ASR models can be downloaded in Settings → Model Download</string>
+    <string name="onboarding_lang_tip_local">Local: ML Kit offline models, downloaded by the system on first use, offline afterwards</string>
+    <string name="onboarding_lang_tip_cloud">Cloud: Papago / Baidu / DeepL / Azure / Google, API Key required</string>
+    <string name="onboarding_lang_tip_ai">AI: on-device 0.5B / 1.5B or a cloud API, with context and glossary polishing</string>
+    <string name="onboarding_lang_tip_asr">Switch ASR in Settings → Local Models → Speech Recognition: two Sherpa-ONNX models built in, Vosk languages downloadable</string>
 
     <!-- Onboarding - Floating Subtitle -->
-    <string name="onboarding_overlay_title">Floating Subtitles</string>
-    <string name="onboarding_overlay_subtitle">One tap to start, translate as you watch</string>
-    <string name="onboarding_overlay_step1_title">Enable Floating Subtitles</string>
-    <string name="onboarding_overlay_step1_desc">Tap the big switch on the home screen. Grant overlay and mic permissions to start real-time subtitle translation</string>
+    <string name="onboarding_overlay_title">Live Subtitles &amp; Overlay</string>
+    <string name="onboarding_overlay_subtitle">Turn it on in the class page, keep it while using other apps</string>
+    <string name="onboarding_overlay_step1_title">Enable Live Subtitles</string>
+    <string name="onboarding_overlay_step1_desc">Turn on the switch on the Class page, then grant overlay and mic permissions</string>
     <string name="onboarding_overlay_step2_title">Drag &amp; Resize</string>
     <string name="onboarding_overlay_step2_desc">Drag the top bar to move, drag the bottom-right corner to resize the subtitle window</string>
-    <string name="onboarding_overlay_step3_title">Settings &amp; Personalization</string>
-    <string name="onboarding_overlay_step3_desc">Tap the settings icon on the top-right of the floating window to adjust color, font size, transparency and more</string>
-    <string name="onboarding_overlay_step4_title">Switch Engines</string>
-    <string name="onboarding_overlay_step4_desc">Local (fast offline) / Cloud (multilingual) / AI (smart polishing + context)</string>
-    <string name="onboarding_overlay_cta_title">Enjoy Real-time Translation</string>
-    <string name="onboarding_overlay_cta_desc">All settings can be adjusted anytime in Settings. You can also customize subtitle appearance in Personalization.</string>
+    <string name="onboarding_overlay_step3_title">Style &amp; Personalization</string>
+    <string name="onboarding_overlay_step3_desc">Adjust color, font size and opacity in Settings → Personalization, or from the overlay\'s top-right icon</string>
+    <string name="onboarding_overlay_step4_title">Three Engines</string>
+    <string name="onboarding_overlay_step4_desc">Local (fast offline) / Cloud (multilingual) / AI (on-device model or API)</string>
+    <string name="onboarding_overlay_cta_title">Start Your First Class</string>
+    <string name="onboarding_overlay_cta_desc">Local models, speech recognition and knowledge packs live under Settings → Local Models, split into Answer / Speech / Knowledge.</string>
 
     <!-- Permission Rationale -->
     <string name="permission_rationale_record_audio">Microphone permission is required for real-time speech recognition and subtitle generation</string>

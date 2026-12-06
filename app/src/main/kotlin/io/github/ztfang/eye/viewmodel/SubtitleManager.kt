@@ -193,7 +193,7 @@ class SubtitleManager
                         if (!isInputMode) return@onFailure
                         _runtimeError.value =
                             buildString {
-                                append("语音输入模型未就绪，请前往模型下载界面下载对应模型")
+                                append("语音输入模型未就绪，请前往「设置 → 本地模型 → 语音识别」下载对应模型")
                                 append("（错误：")
                                 append(e.message ?: "未知")
                                 append("）")
@@ -364,7 +364,7 @@ class SubtitleManager
          */
         private fun modelMissingMessage(languageCode: String): String {
             val (modelName, _) = requiredModelInfo(languageCode)
-            return "语音识别模型未下载：识别该语言需要「$modelName」模型，请前往模型下载界面下载"
+            return "语音识别模型未下载：识别该语言需要「$modelName」模型，请前往「设置 → 本地模型 → 语音识别」下载"
         }
 
         /**
@@ -1273,7 +1273,7 @@ class SubtitleManager
                                 Log.e(LOG_TAG, "reloadAsrModel: 模型加载失败, engine=$engine, lang=$languageCode", e)
                                 _runtimeError.value =
                                     buildString {
-                                        append("语音识别模型加载失败，请前往模型下载界面下载对应模型")
+                                        append("语音识别模型加载失败，请前往「设置 → 本地模型 → 语音识别」下载对应模型")
                                         append("（错误：")
                                         append(e.message ?: "未知")
                                         append("）")
@@ -2343,7 +2343,7 @@ class SubtitleManager
                     )
                     _runtimeError.value =
                         buildString {
-                            append("语音识别引擎初始化失败，请前往模型下载界面检查对应模型是否损坏")
+                            append("语音识别引擎初始化失败，请前往「设置 → 本地模型 → 语音识别」检查对应模型是否损坏")
                             append("（错误：")
                             append(initResult.exceptionOrNull()?.message ?: "未知")
                             append("）")

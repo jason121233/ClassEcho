@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -30,6 +31,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -38,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -96,6 +99,18 @@ fun OnboardingApiPage(
     var asrModel by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf("") }
     var showKey by rememberSaveable { mutableStateOf(false) }
+
+    // 推荐模型预取：FireRed 高精度 ASR + 1.5B 答题模型。
+    // 首次进入本页先探测缺哪些，缺就弹「现在下载」；下载在单例里跑，跳过引导也不会中断。
+    val prefetch by settingsViewModel.prefetchState.collectAsStateWithLifecycle()
+    var showPrefetchDialog by remember { mutableStateOf(false) }
+    var prefetchPrompted by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!prefetchPrompted) {
+            prefetchPrompted = true
+            if (settingsViewModel.needsRecommendedPrefetch()) showPrefetchDialog = true
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!initialized) {
@@ -220,14 +235,60 @@ fun OnboardingApiPage(
                 )
                 Text(
                     if (localSupported) {
-                        "1.5B 已内置在安装包，不填 API Key 也能课堂答题；不联网、不产生费用。翻译和课程总结可稍后再配 Key。"
+                        // 全量版内置 0.5B+1.5B，精简版只有 0.5B —— 文案不能写死型号，
+                        // 否则精简版用户点进本地模式会找不到所说的那个模型。
+                        val bundledModel = LocalLlmModel.entries.filter { it.bundled }.maxByOrNull { it.sizeBytes }
+                        if (bundledModel != null) {
+                            "${bundledModel.shortName} 已内置在安装包，不填 API Key 也能课堂答题；不联网、不产生费用。其余模型可在「设置 → 本地模型」里下载。"
+                        } else {
+                            "可在「设置 → 本地模型」里下载 0.5B / 1.5B 后离线使用，不联网、不产生费用。"
+                        }
                     } else {
-                        "本地模型需要 Android 9+ 且 arm64 设备；请继续使用云端 API。"
+                        "本地模型需要 arm64 设备（Android 9 及以上）；请继续使用云端 API。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 17.sp,
                 )
+            }
+        }
+
+        // 预取进度 / 结果：下载在本页后台进行，离开引导也会继续
+        if (prefetch.running || prefetch.finished || prefetch.error != null) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors =
+                    CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    ),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        when {
+                            prefetch.error != null -> "推荐模型下载中断"
+                            prefetch.finished -> "推荐模型已就绪"
+                            else -> "正在后台下载推荐模型"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        prefetch.error
+                            ?: if (prefetch.finished) {
+                                "FireRed 高精度语音识别已可用，1.5B 已设为默认答题模型"
+                            } else {
+                                prefetch.message
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (prefetch.error != null) {
+                        TextButton(onClick = { settingsViewModel.dismissPrefetchError() }) {
+                            Text("知道了")
+                        }
+                    }
+                }
             }
         }
 
@@ -377,6 +438,33 @@ fun OnboardingApiPage(
         TextButton(onClick = onFinished, modifier = Modifier.fillMaxWidth()) {
             Text("稍后设置", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+
+    // 下载前先问一句：1.8GB 走用户流量不是小事
+    if (showPrefetchDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrefetchDialog = false },
+            title = { Text("现在补齐推荐模型？") },
+            text = {
+                Text(
+                    "· 高精度语音识别 FireRed：约 740MB\n" +
+                        "· 1.5B 本地答题模型：约 1.1GB\n\n" +
+                        "合计约 1.8GB，从现在起在后台静默下载。装好后 FireRed 成为默认语音识别、1.5B 成为默认答题模型。" +
+                        "也可以点「稍后」，之后在「设置 → 本地模型」里单独下载。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPrefetchDialog = false
+                        settingsViewModel.startRecommendedPrefetch()
+                    },
+                ) { Text("现在下载") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPrefetchDialog = false }) { Text("稍后") }
+            },
+        )
     }
 }
 

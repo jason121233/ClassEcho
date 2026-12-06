@@ -1,5 +1,8 @@
 param(
-    [string]$Destination = (Join-Path $PSScriptRoot '..\app\src\main\assets\bundled-models')
+    [string]$Destination = (Join-Path $PSScriptRoot '..\app\src\main\assets\bundled-models'),
+    # all = 0.5B + 1.5B（全量版）；slim = 只下 0.5B（精简版，1.5B 由 App 内下载）
+    [ValidateSet('all', 'slim')]
+    [string]$LlmSet = 'all'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,6 +69,9 @@ $llmModels = @(
         Size = 1117320736
     }
 )
+if ($LlmSet -eq 'slim') {
+    $llmModels = $llmModels | Where-Object { $_.Name -like 'qwen2.5-0.5b-*' }
+}
 foreach ($model in $llmModels) {
     $out = Join-Path $llmDestination $model.Name
     if ((Test-Path -LiteralPath $out) -and ((Get-Item -LiteralPath $out).Length -eq $model.Size)) {

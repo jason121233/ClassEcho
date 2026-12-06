@@ -2,6 +2,31 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.7.1] - 2026-12-06
+
+### Added
+- 设置页「意见反馈」改为直接唤起邮件 App，收件人预填作者 QQ 邮箱，正文自动带上问题描述、联系方式、App 版本、机型、Android 版本、ABI、时间和最近一段崩溃日志
+- 新手引导最后一页新增「补齐推荐模型」：先询问再静默下载 FireRed 高精度语音识别（约 740 MB）与 Qwen2.5-1.5B（约 1.1 GB），页面内显示实时进度
+- 下载完成后 FireRed 自动成为默认语音识别，1.5B 自动成为默认答题模型
+
+### Changed
+- 检查更新改为拉取 `jason121233/ClassEcho` 的最新 Release，不再指向旧仓库
+- 新手引导全部文案与当前版本对齐：欢迎页三张功能卡、语言提示、语音识别路径、实时字幕与悬浮窗步骤
+- 设置后的模型说明改为跟随安装包实际内置内容生成：全量版显示「已内置 0.5B / 1.5B」，精简版只显示 0.5B
+- 「（默认）」标记改为跟随当前可用档位，精简版标在 0.5B 上
+- 全量版与精简版共用同一 versionCode，安装包名称带 `full` / `slim` 后缀
+
+### Fixed
+- 底部导航栏在桌面模拟器等把 IME insets 长期报为可见的环境下永久隐藏；现在只在对话页且键盘真正弹出时收起
+- 多处过时路径「设置 → 模型下载」统一为「设置 → 本地模型 → 语音识别」
+- 本地模型页脚注写死「0.5B / 1.5B 已内置」，精简版显示错误
+
+### Build
+- minSdk 由 24 提到 28，去掉 `tools:overrideLibrary` 强绕 llama AAR 的写法
+- 只打包 `arm64-v8a`，不再产出缺少 llama 原生库的 armeabi-v7a 变体
+- 对外分发改为 release 签名（沿用 v1.7.0 的调试证书，可覆盖升级），不再是 `debuggable=true` 的调试包
+- 新增 `feedback.properties` 注入反馈收件人，新增 `-PclassEchoApkName` 控制产物文件名
+
 ## [1.7.0] - 2026-12-05
 
 ### Added

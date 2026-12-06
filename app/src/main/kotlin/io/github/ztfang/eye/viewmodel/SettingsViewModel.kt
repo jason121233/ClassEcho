@@ -48,7 +48,18 @@ class SettingsViewModel
         private val localAiRepository: LocalAiRepository,
         private val knowledgeBase: LectureKnowledgeBase,
         private val localLlmRuntime: LocalLlmRuntime,
+        private val modelPrefetcher: io.github.ztfang.eye.session.ModelPrefetcher,
     ) : ViewModel() {
+        /** 引导页推荐模型的预取进度（FireRed + 1.5B） */
+        val prefetchState: StateFlow<io.github.ztfang.eye.session.ModelPrefetcher.State> = modelPrefetcher.state
+
+        /** 引导页是否需要提示「现在下载推荐模型」 */
+        fun needsRecommendedPrefetch(): Boolean = modelPrefetcher.needsPrefetch()
+
+        fun startRecommendedPrefetch() = modelPrefetcher.start()
+
+        fun dismissPrefetchError() = modelPrefetcher.dismissError()
+
         val displayMode: Flow<DisplayMode> = settingsRepository.displayMode
         val sourceLanguage: Flow<String> = settingsRepository.sourceLanguage
         val targetLanguage: Flow<String> = settingsRepository.targetLanguage

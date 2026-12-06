@@ -285,7 +285,7 @@ private fun SessionConfigForm(
                     if (fireRedReady) {
                         "高精度档：仅中文课生效，句末约 1–3 秒定稿；占用约 740MB。"
                     } else {
-                        "FireRed 未下载，需先到 设置 → 模型下载（约 740MB）。"
+                        "FireRed 未下载，需先到「设置 → 本地模型 → 语音识别」下载（约 740MB）。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

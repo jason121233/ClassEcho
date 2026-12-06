@@ -88,6 +88,18 @@
     <string name="settings_row_feedback">意见反馈</string>
     <string name="settings_row_check_update">检查更新</string>
 
+    <!-- 意见反馈弹窗 -->
+    <string name="feedback_title">意见反馈</string>
+    <string name="feedback_hint">会直接发到 %1$s，并自动附带机型、系统版本和最近的崩溃日志。</string>
+    <string name="feedback_placeholder">描述你遇到的问题，或想要的功能…</string>
+    <string name="feedback_contact_hint">联系方式（可选，方便回信）</string>
+    <string name="feedback_send">发邮件</string>
+    <string name="feedback_copy">复制内容</string>
+    <string name="feedback_copied">已复制，可直接粘贴到 QQ 或微信发给我</string>
+    <string name="feedback_copy_failed">复制失败，请长按文本框手动选择</string>
+    <string name="feedback_opened">已打开邮件，确认内容后点发送即可</string>
+    <string name="feedback_no_mail_app">没找到邮件客户端，已复制反馈内容，粘贴到 QQ 或微信发给我即可</string>
+
     <!-- 云端翻译设置 -->
     <string name="cloud_title">云端翻译</string>
     <string name="cloud_back_cd">返回</string>
@@ -254,13 +266,13 @@
 
     <!-- 引导页 - 欢迎页 -->
     <string name="onboarding_welcome_title">欢迎使用 %1$s</string>
-    <string name="onboarding_welcome_subtitle">实时语音翻译字幕</string>
-    <string name="onboarding_feature_subtitles_title">实时翻译字幕</string>
-    <string name="onboarding_feature_subtitles_desc">边看边译，支持任意应用的语音实时转写与翻译</string>
-    <string name="onboarding_feature_engines_title">多引擎可选</string>
-    <string name="onboarding_feature_engines_desc">本地翻译（离线）/ 云端翻译 / AI 翻译，按需切换</string>
-    <string name="onboarding_feature_langs_title">多语言支持</string>
-    <string name="onboarding_feature_langs_desc">支持中文、英语、日语、韩语等几十种语言识别与翻译</string>
+    <string name="onboarding_welcome_subtitle">课堂实时转写 · 翻译字幕 · AI 答题</string>
+    <string name="onboarding_feature_subtitles_title">课堂实时转写</string>
+    <string name="onboarding_feature_subtitles_desc">麦克风或应用内声音两种来源，边说边出字，可叠加悬浮字幕</string>
+    <string name="onboarding_feature_engines_title">本地大模型离线答题</string>
+    <string name="onboarding_feature_engines_desc">0.5B / 1.5B 在手机上本地运行，断网也能答题，不产生费用</string>
+    <string name="onboarding_feature_langs_title">课后自动整理</string>
+    <string name="onboarding_feature_langs_desc">转写全文、AI 纪要、答题记录一并保存，历史里随时回看</string>
 
     <!-- 引导页 - 语言选择 -->
     <string name="onboarding_lang_title">语言选择</string>
@@ -268,24 +280,24 @@
     <string name="onboarding_lang_source">源语言（识别）</string>
     <string name="onboarding_lang_target">目标语言（翻译）</string>
     <string name="onboarding_lang_tip_title">翻译引擎小提示</string>
-    <string name="onboarding_lang_tip_local">本地翻译：首次使用需 Google Play Services 下载离线模型</string>
-    <string name="onboarding_lang_tip_cloud">云端翻译：Papago / 百度 / DeepL / Azure 任选，需配置 API Key</string>
-    <string name="onboarding_lang_tip_ai">AI 翻译：上下文感知+智能润色，需在 AI 翻译中配置 LLM Key</string>
-    <string name="onboarding_lang_tip_asr">语音识别模型可在「设置 → 模型下载」按需下载</string>
+    <string name="onboarding_lang_tip_local">本地翻译：ML Kit 离线模型，首次使用由系统下载，之后完全离线</string>
+    <string name="onboarding_lang_tip_cloud">云端翻译：Papago / 百度 / DeepL / Azure / Google 任选，需配置 API Key</string>
+    <string name="onboarding_lang_tip_ai">AI 翻译：本地 0.5B / 1.5B 或云端 API，带上下文和术语表润色</string>
+    <string name="onboarding_lang_tip_asr">语音识别在「设置 → 本地模型 → 语音识别」里切换：Sherpa-ONNX 内置两档，Vosk 多语种按需下载</string>
 
     <!-- 引导页 - 悬浮字幕 -->
-    <string name="onboarding_overlay_title">悬浮字幕</string>
-    <string name="onboarding_overlay_subtitle">一键开启，边看边译</string>
-    <string name="onboarding_overlay_step1_title">开启悬浮字幕</string>
-    <string name="onboarding_overlay_step1_desc">在首页点击大开关，授予悬浮窗和麦克风权限后即可开始实时字幕翻译</string>
+    <string name="onboarding_overlay_title">实时字幕与悬浮窗</string>
+    <string name="onboarding_overlay_subtitle">课堂页面开启，切到别的 App 也能看</string>
+    <string name="onboarding_overlay_step1_title">打开「实时翻译字幕」</string>
+    <string name="onboarding_overlay_step1_desc">在「课堂」页打开该开关，授予悬浮窗与麦克风权限后开始</string>
     <string name="onboarding_overlay_step2_title">拖拽与缩放</string>
     <string name="onboarding_overlay_step2_desc">按住顶部横条拖动位置，按住右下角斜拉可调整字幕窗口大小</string>
-    <string name="onboarding_overlay_step3_title">设置与个性化</string>
-    <string name="onboarding_overlay_step3_desc">点击悬浮窗右上角设置图标，可调整颜色、字体大小、透明度等样式</string>
-    <string name="onboarding_overlay_step4_title">切换引擎</string>
-    <string name="onboarding_overlay_step4_desc">本地翻译（离线快）/ 云端翻译（多语种）/ AI 翻译（智能润色+上下文）</string>
-    <string name="onboarding_overlay_cta_title">享受实时翻译吧</string>
-    <string name="onboarding_overlay_cta_desc">所有设置随时可以在「设置」页面调整，也可以在「个性化」中定制字幕外观。</string>
+    <string name="onboarding_overlay_step3_title">样式与个性化</string>
+    <string name="onboarding_overlay_step3_desc">在「设置 → 个性化」或悬浮窗右上角调整配色、字号、透明度</string>
+    <string name="onboarding_overlay_step4_title">三种引擎可切</string>
+    <string name="onboarding_overlay_step4_desc">本地翻译（离线快）/ 云端翻译（多语种）/ AI 翻译（本地模型或 API）</string>
+    <string name="onboarding_overlay_cta_title">开始你的第一节课</string>
+    <string name="onboarding_overlay_cta_desc">本地模型、语音识别、知识库都在「设置 → 本地模型」下，按答题 / 识别 / 知识三类分别配置。</string>
 
     <!-- 权限说明 -->
     <string name="permission_rationale_record_audio">需要麦克风权限以实时识别语音并生成字幕</string>

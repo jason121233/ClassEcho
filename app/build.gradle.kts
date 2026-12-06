@@ -35,24 +35,43 @@ val releaseStoreFile = keystoreProperties.getProperty("storeFile")
 val releaseStorePassword = keystoreProperties.getProperty("storePassword")
 val releaseKeyAlias = keystoreProperties.getProperty("keyAlias")
 val releaseKeyPassword = keystoreProperties.getProperty("keyPassword")
+val releaseStoreType = keystoreProperties.getProperty("storeType") ?: "PKCS12"
+
+// 同一次提交要产出两种包（全量版 / 精简版），用属性区分输出文件名：
+//   -PclassEchoApkName=ClassEcho-v1.7.1-full.apk
+val configuredApkName =
+    (project.findProperty("classEchoApkName") as String?) ?: "ClassEcho-v1.7.1.apk"
 
 android {
     namespace = "io.github.ztfang.eye"
     compileSdk = 36
     defaultConfig {
         applicationId = "io.github.ztfang.eye"
-        minSdk = 24
+        // 28 起：与本地 LLM AAR（net.ladenthin.llama）的 minSdk 对齐，
+        // 不再用 tools:overrideLibrary 强绕。API 24–27 属于从未验证区间，直接排除。
+        minSdk = 28
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.7.0"
+        versionCode = 23
+        versionName = "1.7.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // 支持 arm64-v8a + armeabi-v7a。
+        // 反馈邮件收件人：只写在本地 feedback.properties（已 gitignore），不进仓库。
+        // 缺省为空时，反馈按钮回退到旧的问卷星链接，不会出现“收件人为空”的邮件草稿。
+        val feedbackProps =
+            Properties().apply {
+                rootProject
+                    .file("feedback.properties")
+                    .takeIf { it.exists() }
+                    ?.inputStream()
+                    ?.use { load(it) }
+            }
+        val feedbackTo = (feedbackProps.getProperty("to") ?: "").trim()
+        buildConfigField("String", "FEEDBACK_TO", "\"$feedbackTo\"")
+        // 只发 arm64-v8a。
         //
-        // sherpa-onnx / onnxruntime 的 native 库已补全 32 位变体
-        // （engine/src/main/jniLibs/armeabi-v7a/）。
-        // 尽管如此，engine 初始化处仍保留 catch (Throwable) 作为兜底防护，
-        // 防止任何未来库缺失或加载异常导致进程崩溃。
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        // llama.cpp 只产出 arm64 变体，armeabi-v7a 里缺 libllama/libggml*/libmtmd/libjllama
+        // 共 13 个 .so —— 32 位机装得上、一碰本地模型就 UnsatisfiedLinkError。
+        // 与其发一个半残的 32 位包，不如直接声明只支持 arm64（本地大模型本来也需要 arm64）。
+        ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {
         if (keystorePropertiesFile.exists()) {
@@ -61,6 +80,7 @@ android {
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
+                storeType = releaseStoreType
             }
         }
     }
@@ -98,11 +118,11 @@ android {
         noCompress += listOf("onnx", "txt", "gguf")
     }
 
-    // 自定义APK输出文件名
+    // 自定义APK输出文件名（全量版 / 精简版通过 -PclassEchoApkName 区分）
     applicationVariants.all {
         outputs.all {
             if (this is com.android.build.gradle.internal.api.ApkVariantOutputImpl) {
-                outputFileName = "ClassEcho-v1.7.0.apk"
+                outputFileName = configuredApkName
             }
         }
     }

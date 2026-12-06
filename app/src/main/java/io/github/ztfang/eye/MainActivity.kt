@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -105,6 +106,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -151,6 +153,7 @@ import io.github.ztfang.eye.ui.screens.OnboardingScreen
 import io.github.ztfang.eye.ui.screens.PersonalizationScreen
 import io.github.ztfang.eye.ui.theme.Dimens
 import io.github.ztfang.eye.ui.theme.EyeTheme
+import io.github.ztfang.eye.util.FeedbackMailer
 import io.github.ztfang.eye.util.LocaleHelper
 import io.github.ztfang.eye.util.PermissionHelper
 import io.github.ztfang.eye.viewmodel.SubtitleManager
@@ -406,9 +409,16 @@ fun EyeOpenerApp(
                 GlassTab(Screen.Settings.route, R.string.tab_settings, Icons.Filled.Settings),
             )
         }
+    // 键盘弹出时隐藏底栏是给「对话」页用的（输入框贴键盘）；其它页面不参与。
+    // 注意：只在对话页判定 IME，不要全页面生效 —— 应用宝电脑版 / 桌面安卓运行时
+    // 经常把 IME insets 长期报成可见，全页面生效会让底栏在整个 App 里凭空消失。
+    val imeVisibleOnChat =
+        scaffoldRoute == Screen.Assistant.route &&
+            WindowInsets.isImeVisible &&
+            WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
         bottomBar = {
-            if (!hiddenByPage && scaffoldRoute in topLevelRoutes && !WindowInsets.isImeVisible) {
+            if (!hiddenByPage && scaffoldRoute in topLevelRoutes && !imeVisibleOnChat) {
                 LiquidGlassNavBar(
                     tabs = glassTabs,
                     currentRoute = scaffoldRoute,
@@ -481,10 +491,9 @@ fun EyeOpenerApp(
                     onHelpClick = { settingsViewModel.setShowOnboarding(true) },
                     onPersonalizationClick = { navController.navigate(Screen.Personalization.route) },
                     onHistoryClick = { navController.navigate(Screen.History.route) },
-                    onFeedbackClick = {
-                        val feedbackIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://v.wjx.cn/vm/Ort5ZBZ.aspx#"))
-                        context.startActivity(feedbackIntent)
-                    },
+                    // 反馈已改为站内弹窗 + 邮件直发（见 SettingsScreen 里的 showFeedbackDialog），
+                    // 旧的问卷星入口（v.wjx.cn）已废弃，这里保留空实现仅为兼容参数签名。
+                    onFeedbackClick = {},
                     onShareClick = {
                         val shareIntent =
                             Intent(Intent.ACTION_SEND).apply {
@@ -1242,7 +1251,16 @@ fun SubtitleScreen(
 
     if (showNewCoursePage) {
         NewCourseScreen(
-            initial = sessionConfig,
+            // FireRed 一旦装好就作为默认语音识别：只覆盖「用户没主动改过」的默认值，
+            // 上次手动选过 X-ASR 的保持原样。
+            initial =
+                sessionConfig.let { cfg ->
+                    if (fireRedReady && cfg.asrModel == SessionConfig.ASR_X_ASR) {
+                        cfg.copy(asrModel = SessionConfig.ASR_FIRE_RED)
+                    } else {
+                        cfg
+                    }
+                },
             defaultCourseName = defaultCourseName,
             fireRedReady = fireRedReady,
             translationEngine = selectedEngine,
@@ -1259,7 +1277,7 @@ fun SubtitleScreen(
                 if (config.asrModel == SessionConfig.ASR_FIRE_RED && !fireRedReady) {
                     Toast.makeText(
                         context,
-                        "FireRed 高精度模型未下载，请先到 设置 → 模型下载 下载（约 740MB）",
+                        "FireRed 高精度模型未下载，请先到「设置 → 本地模型 → 语音识别」下载（约 740MB）",
                         Toast.LENGTH_LONG,
                     ).show()
                     return@NewCourseScreen
@@ -2149,6 +2167,10 @@ fun SettingsScreen(
     var downloadId by remember { mutableStateOf<Long?>(null) }
     // 界面语言选择弹窗
     var showLanguagePicker by remember { mutableStateOf(false) }
+    // 意见反馈弹窗（内容直接发到开发者 QQ 邮箱，走系统邮件客户端预填）
+    var showFeedbackDialog by remember { mutableStateOf(false) }
+    var feedbackText by remember { mutableStateOf("") }
+    var feedbackContact by remember { mutableStateOf("") }
     // 翻译模型诊断弹窗
     var showTransDiagnostics by remember { mutableStateOf(false) }
     val currentLanguage by settingsViewModel.interfaceLanguage.collectAsState(initial = "zh")
@@ -2178,7 +2200,9 @@ fun SettingsScreen(
         updateState = "checking"
         coroutineScope.launch(Dispatchers.IO) {
             try {
-                val url = java.net.URL("https://api.github.com/repos/zt-Fang/EyeOpener-Translator/releases/latest")
+                // 仓库已迁移到 jason121233/ClassEcho；旧地址 zt-Fang/EyeOpener-Translator
+                // 已经没有新版本，继续指向它会导致「检查更新」永远显示已是最新。
+                val url = java.net.URL("https://api.github.com/repos/jason121233/ClassEcho/releases/latest")
                 val conn = url.openConnection() as java.net.HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 8000
@@ -2454,7 +2478,12 @@ fun SettingsScreen(
                         icon = Icons.Filled.Star,
                         label = stringResource(R.string.settings_row_feedback),
                         accent = AccentTone.Amber,
-                        onClick = onFeedbackClick,
+                        onClick = {
+                            // 一律走站内弹窗 → 邮件客户端，不再跳外部问卷页
+                            feedbackText = ""
+                            feedbackContact = ""
+                            showFeedbackDialog = true
+                        },
                     )
                     val updateValue =
                         when {
@@ -2601,6 +2630,91 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showLanguagePicker = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    // ========== 意见反馈弹窗：写内容 → 唤起邮件客户端预填 ==========
+    if (showFeedbackDialog) {
+        AlertDialog(
+            onDismissRequest = { showFeedbackDialog = false },
+            title = { Text(stringResource(R.string.feedback_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Dimens.SpaceSm)) {
+                    Text(
+                        // 把收件邮箱直接写出来，用户点之前就知道发去哪
+                        text =
+                            stringResource(
+                                R.string.feedback_hint,
+                                FeedbackMailer.address().ifBlank { "开发者邮箱" },
+                            ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = feedbackText,
+                        onValueChange = { if (it.length <= FeedbackMailer.MAX_USER_TEXT) feedbackText = it },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp),
+                        placeholder = { Text(stringResource(R.string.feedback_placeholder)) },
+                        minLines = 5,
+                        maxLines = 9,
+                    )
+                    OutlinedTextField(
+                        value = feedbackContact,
+                        onValueChange = { if (it.length <= 60) feedbackContact = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text(stringResource(R.string.feedback_contact_hint)) },
+                    )
+                    // 没配邮箱的手机（比如刚从商店装的纯新机）走这条路：整段复制，粘到 QQ / 微信发过来
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(
+                            onClick = {
+                                val text =
+                                    FeedbackMailer.subject() + "\n\n" +
+                                        FeedbackMailer.buildBody(context, feedbackText, feedbackContact)
+                                val ok = FeedbackMailer.copyToClipboard(context, text)
+                                Toast
+                                    .makeText(
+                                        context,
+                                        context.getString(
+                                            if (ok) R.string.feedback_copied else R.string.feedback_copy_failed,
+                                        ),
+                                        Toast.LENGTH_SHORT,
+                                    )
+                                    .show()
+                            },
+                        ) { Text(stringResource(R.string.feedback_copy)) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = feedbackText.isNotBlank(),
+                    onClick = {
+                        val body = FeedbackMailer.buildBody(context, feedbackText, feedbackContact)
+                        if (FeedbackMailer.openMailApp(context, body)) {
+                            showFeedbackDialog = false
+                            Toast
+                                .makeText(context, context.getString(R.string.feedback_opened), Toast.LENGTH_SHORT)
+                                .show()
+                        } else {
+                            // 没有邮件客户端就退到剪贴板，不让用户白写一段字
+                            FeedbackMailer.copyToClipboard(
+                                context,
+                                FeedbackMailer.subject() + "\n\n" + body,
+                            )
+                            Toast
+                                .makeText(context, context.getString(R.string.feedback_no_mail_app), Toast.LENGTH_LONG)
+                                .show()
+                        }
+                    },
+                ) { Text(stringResource(R.string.feedback_send)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFeedbackDialog = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },

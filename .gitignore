@@ -67,3 +67,6 @@ docs/product-hunt/
 eyeopener-website/
 scripts/
 
+
+# ===== 反馈邮件收件人（本地配置）=====
+feedback.properties
