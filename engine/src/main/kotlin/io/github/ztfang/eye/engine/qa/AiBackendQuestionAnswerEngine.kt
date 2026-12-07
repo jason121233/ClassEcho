@@ -31,6 +31,7 @@ class AiBackendQuestionAnswerEngine
         override suspend fun analyze(
             context: List<String>,
             utterance: String,
+            localThreshold: Float?,
         ): Result<QaResult> {
             val backend = settings.aiBackend.first()
             if (backend == AiBackend.CLOUD) {
@@ -39,7 +40,8 @@ class AiBackendQuestionAnswerEngine
 
             val localResult = local.analyze(context, utterance)
             val localAnswer = localResult.getOrNull()
-            val threshold = settings.localFallbackThreshold.first().coerceIn(0.2f, 0.9f)
+            val threshold =
+                (localThreshold ?: settings.localFallbackThreshold.first()).coerceIn(0.2f, 0.9f)
             val localConfidence = localAnswer?.localConfidence ?: localAnswer?.confidence ?: 0f
             val needsFallback = localAnswer == null || localConfidence < threshold
             if (!needsFallback) return localResult

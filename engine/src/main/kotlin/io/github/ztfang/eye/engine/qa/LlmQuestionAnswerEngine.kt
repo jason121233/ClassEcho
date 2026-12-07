@@ -26,6 +26,7 @@ class LlmQuestionAnswerEngine
         override suspend fun analyze(
             context: List<String>,
             utterance: String,
+            localThreshold: Float?,
         ): Result<QaResult> =
             try {
                 val raw =

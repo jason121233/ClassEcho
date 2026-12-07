@@ -33,6 +33,7 @@ class LocalQuestionAnswerEngine
         override suspend fun analyze(
             context: List<String>,
             utterance: String,
+            localThreshold: Float?,
         ): Result<QaResult> =
             try {
                 if (!runtime.isSupported) {

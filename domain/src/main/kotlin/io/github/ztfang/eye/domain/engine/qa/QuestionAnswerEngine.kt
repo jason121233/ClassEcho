@@ -9,10 +9,12 @@ interface QuestionAnswerEngine {
     /**
      * @param context 最近若干条 final（不含当前句），用于消解代词与保持话题
      * @param utterance 当前句
+     * @param localThreshold 本地模型自评置信度低于它时改用云端补答；null 用全局设置
      */
     suspend fun analyze(
         context: List<String>,
         utterance: String,
+        localThreshold: Float? = null,
     ): Result<QaResult>
 
     suspend fun release()

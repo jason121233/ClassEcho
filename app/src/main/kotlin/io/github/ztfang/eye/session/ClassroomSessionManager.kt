@@ -498,7 +498,15 @@ class ClassroomSessionManager
                 resetContextLocked(question)
                 partialContextQuestion = null
                 partialContext = emptyList()
-                context
+                // 云端补答需要更长、更完整的上下文；本地引擎只取最后 6 行，
+                // 所以把「前文概要」放在列表最前面——本地会自然丢掉，云端能读到。
+                buildList {
+                    val outline = _liveSummary.value.lastOrNull()?.trim().orEmpty()
+                    if (outline.isNotBlank()) {
+                        add("【前文概要】" + outline.replace('\n', ' ').take(900))
+                    }
+                    addAll(context)
+                }
             }
 
         private fun snapshotContextLocked(question: String): List<String> {
@@ -1501,8 +1509,9 @@ class ClassroomSessionManager
             private const val LIVE_SUMMARY_SYSTEM =
                 "你是课堂实时笔记助手。只根据给到的原文提炼要点，禁止补充、禁止推测；输出 Markdown 无序列表。"
             private const val MAX_QA_HISTORY = 40
-            private const val MAX_QA_CONTEXT_ROWS = 14
-            private const val MAX_QA_CONTEXT_CHARS = 1_800
+            /** 上下文给到云端够用的一整段（约 2-3 千 token）；本地引擎自己会再裁到 6 行。 */
+            private const val MAX_QA_CONTEXT_ROWS = 26
+            private const val MAX_QA_CONTEXT_CHARS = 3_600
             private const val MAX_CONTEXT_ROW_CHARS = 500
 
             /** Windows/Linux/macOS 文件名都不允许的字符，导出课程名前统一替换成下划线。 */

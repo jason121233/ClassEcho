@@ -62,7 +62,11 @@ class QuestionAnswerUseCase
                 if (recentQuestions.keys.any { QuestionRuleFilter.similar(it, normalized) }) return null
 
                 val started = System.currentTimeMillis()
-                val result = engine.analyze(context = promptContext, utterance = clean).getOrThrow()
+                val result = engine.analyze(
+                    context = promptContext,
+                    utterance = clean,
+                    localThreshold = confidenceThreshold,
+                ).getOrThrow()
                 if (!result.isQuestion) return null
                 // 置信度门槛由课堂设置里的滑杆决定：低于门槛就当这一句不是提问，
                 // 宁可不答，也不要在没听清的时候瞎答。
