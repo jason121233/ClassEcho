@@ -1278,6 +1278,22 @@ class ModelRepositoryImpl(
                 "join=$hasJoin, tokens=$hasTok(tokenFile=${tokenFile?.name ?: "null"}), " +
                 "files(Top10)=$topFiles",
         )
+
+        // 离线单文件模型（FireRed CTC）只有 model.int8.onnx + tokens.txt，没有 encoder/decoder/joiner。
+        // 以前这里一律按 transducer 规则校验，导致 FireRed 下到 100% 后被判「完整性校验失败」，
+        // 状态写成 ERROR，UI 既不给「已下载」也没法选，正好是用户看到的现象。
+        val model = SherpaOnnxModel.fromModelId(modelDir.name)
+        if (model != null && model.offline) {
+            val single = File(modelDir, model.encoderFile)
+            val ok = single.isFile && single.length() > 0L && hasTok
+            Log.d(
+                TAG,
+                "[CHECK_SHERPA_OFFLINE] ${modelDir.absolutePath}: file=${model.encoderFile}" +
+                    "(${single.lengthOrZero()}), tokens=$hasTok, ok=$ok",
+            )
+            return ok
+        }
+
         return hasEnc &&
             hasDec &&
             hasJoin &&
@@ -1288,6 +1304,8 @@ class ModelRepositoryImpl(
                     }
             )
     }
+
+    private fun File.lengthOrZero(): Long = if (exists()) length() else 0L
 
     private companion object {
         const val TAG = "ModelRepository"
