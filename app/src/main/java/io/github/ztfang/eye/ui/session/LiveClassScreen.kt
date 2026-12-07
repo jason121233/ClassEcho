@@ -3,6 +3,9 @@ package io.github.ztfang.eye.ui.session
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.imePadding
@@ -45,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Stop
@@ -153,6 +157,53 @@ fun LiveClassScreen(
     var finishing by remember { mutableStateOf(false) }
     var finishError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // 拍照搜题：相机拍完直接上多模态大模型，结果弹层展示
+    var photoBusy by remember { mutableStateOf(false) }
+    var photoAnswer by remember { mutableStateOf<String?>(null) }
+    var pendingPhotoUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val cameraLauncher =
+        androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.TakePicture(),
+        ) { captured ->
+            val uri = pendingPhotoUri
+            pendingPhotoUri = null
+            if (!captured || uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                photoBusy = true
+                notice = "正在识别图片…"
+                val bytes =
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        }.getOrNull()
+                    }
+                if (bytes == null || bytes.isEmpty()) {
+                    photoBusy = false
+                    notice = "照片读取失败，请重拍"
+                    return@launch
+                }
+                session.solvePhoto(bytes)
+                    .onSuccess {
+                        photoAnswer = it
+                        notice = null
+                    }.onFailure {
+                        notice = "搜题失败：${it.message ?: "未知错误"}"
+                    }
+                photoBusy = false
+            }
+        }
+    val launchCamera: () -> Unit = {
+        val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = java.io.File(dir, "shot-${System.currentTimeMillis()}.jpg")
+        val uri =
+            androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file,
+            )
+        pendingPhotoUri = uri
+        cameraLauncher.launch(uri)
+    }
 
     // 用户在弹窗里选了“本地总结”就立刻开始释放模型（若尚未释放），不等到结束之后
     LaunchedEffect(showEndDialog, summaryChoice) {
@@ -262,6 +313,8 @@ fun LiveClassScreen(
                     showEndDialog = true
                 },
                 onSettings = { showSettings = true },
+                onCamera = { if (!photoBusy) launchCamera() },
+                cameraBusy = photoBusy,
                 onTogglePause = {
                     if (finishing) return@LiveHeader
                     if (paused) {
@@ -518,6 +571,46 @@ fun LiveClassScreen(
             },
         )
     }
+
+    photoAnswer?.let { text ->
+        PhotoAnswerSheet(text = text, onDismiss = { photoAnswer = null })
+    }
+}
+
+/** 拍照搜题结果：整段解答可滚动、可长按复制。 */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun PhotoAnswerSheet(
+    text: String,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = NightRaised,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+        ) {
+            Text("拍照搜题", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text,
+                color = Ink,
+                fontSize = 14.sp,
+                lineHeight = 22.sp,
+                modifier =
+                    Modifier
+                        .heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+            )
+        }
+    }
 }
 
 /**
@@ -770,6 +863,8 @@ private fun LiveHeader(
     finishing: Boolean,
     onEnd: () -> Unit,
     onSettings: () -> Unit,
+    onCamera: () -> Unit,
+    cameraBusy: Boolean,
     onTogglePause: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -821,6 +916,30 @@ private fun LiveHeader(
                         color = if (paused) PauseAmber else InkMuted,
                         fontSize = 12.sp,
                     )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                onClick = onCamera,
+                enabled = !finishing,
+                shape = RoundedCornerShape(50),
+                color = Color(0xFF17222B),
+            ) {
+                Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    if (cameraBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Accent,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.PhotoCamera,
+                            contentDescription = "拍照搜题",
+                            tint = InkMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(8.dp))

@@ -335,6 +335,41 @@ class LLMClient
             }
         }
 
+        /**
+         * 拍照搜题：把最后一条 user 消息换成「文字 + 图片」的多模态内容。
+         * OpenAI 兼容协议用 image_url 的 data URI，Claude 用 base64 source；两条分支字段不同，不能复用。
+         */
+        suspend fun visionChat(
+            messages: List<Pair<String, String>>,
+            imageBase64: String,
+            mimeType: String = "image/jpeg",
+            maxTokens: Int = DEFAULT_MAX_TOKENS,
+        ): String {
+            val provider = resolveProvider()
+            val apiKey = resolveApiKey(provider)
+            val baseUrl =
+                settingsRepository.llmUrl
+                    .first()
+                    .trim()
+                    .ifEmpty { provider.defaultBaseUrl }
+            val effectiveModel =
+                settingsRepository.llmModel
+                    .first()
+                    .trim()
+                    .ifEmpty { provider.defaultModel }
+            val fullUrl = baseUrl.trimEnd('/') + provider.chatPath
+
+            Log.d("LLMClient", "visionChat: provider=$provider, model=$effectiveModel, bytes=${imageBase64.length}")
+
+            return withContext(Dispatchers.IO) {
+                if (provider == LLMProvider.CLAUDE) {
+                    claudeVisionChat(fullUrl, apiKey, effectiveModel, messages, imageBase64, mimeType, maxTokens)
+                } else {
+                    openAiVisionChat(fullUrl, apiKey, effectiveModel, messages, imageBase64, mimeType, maxTokens)
+                }
+            }
+        }
+
         fun chatStream(messages: List<Pair<String, String>>): Flow<String> =
             flow {
                 val provider = resolveProvider()
@@ -676,6 +711,163 @@ class LLMClient
             }
             val json = JSONObject(body)
             return json
+                .getJSONArray("content")
+                .getJSONObject(0)
+                .getString("text")
+                .trim()
+        }
+
+        private suspend fun openAiVisionChat(
+            url: String,
+            apiKey: String,
+            model: String,
+            messages: List<Pair<String, String>>,
+            imageBase64: String,
+            mimeType: String,
+            maxTokens: Int,
+        ): String {
+            val lastUserIndex = messages.indexOfLast { it.first == "user" }.let { if (it < 0) messages.lastIndex else it }
+            val msgs =
+                JSONArray().apply {
+                    messages.forEachIndexed { index, (role, content) ->
+                        val payload: Any =
+                            if (index == lastUserIndex) {
+                                JSONArray().apply {
+                                    put(
+                                        JSONObject().apply {
+                                            put("type", "text")
+                                            put("text", content)
+                                        },
+                                    )
+                                    put(
+                                        JSONObject().apply {
+                                            put("type", "image_url")
+                                            put(
+                                                "image_url",
+                                                JSONObject().put("url", "data:$mimeType;base64,$imageBase64"),
+                                            )
+                                        },
+                                    )
+                                }
+                            } else {
+                                content
+                            }
+                        put(
+                            JSONObject().apply {
+                                put("role", role)
+                                put("content", payload)
+                            },
+                        )
+                    }
+                }
+            val requestBody =
+                JSONObject()
+                    .apply {
+                        put("model", model)
+                        put("messages", msgs)
+                        put("max_tokens", maxTokens)
+                        put("temperature", 0.4)
+                    }.toString()
+                    .toRequestBody(jsonMediaType)
+
+            val request =
+                Request
+                    .Builder()
+                    .url(url)
+                    .addHeader("Authorization", "Bearer $apiKey")
+                    .addHeader("Content-Type", "application/json")
+                    .post(requestBody)
+                    .build()
+
+            val call = client.newCall(request)
+            val response = call.executeCancellable()
+            val body = response.body?.string() ?: error("Empty response body")
+            if (!response.isSuccessful) {
+                Log.e("LLMClient", "vision API error ${response.code}: $body")
+                error("API error ${response.code}: $body")
+            }
+            return JSONObject(body)
+                .getJSONArray("choices")
+                .getJSONObject(0)
+                .getJSONObject("message")
+                .getString("content")
+                .trim()
+        }
+
+        private suspend fun claudeVisionChat(
+            url: String,
+            apiKey: String,
+            model: String,
+            messages: List<Pair<String, String>>,
+            imageBase64: String,
+            mimeType: String,
+            maxTokens: Int,
+        ): String {
+            val lastUserIndex = messages.indexOfLast { it.first == "user" }.let { if (it < 0) messages.lastIndex else it }
+            val msgs =
+                JSONArray().apply {
+                    messages.forEachIndexed { index, (role, content) ->
+                        val payload: Any =
+                            if (index == lastUserIndex) {
+                                JSONArray().apply {
+                                    put(
+                                        JSONObject().apply {
+                                            put("type", "image")
+                                            put(
+                                                "source",
+                                                JSONObject().apply {
+                                                    put("type", "base64")
+                                                    put("media_type", mimeType)
+                                                    put("data", imageBase64)
+                                                },
+                                            )
+                                        },
+                                    )
+                                    put(
+                                        JSONObject().apply {
+                                            put("type", "text")
+                                            put("text", content)
+                                        },
+                                    )
+                                }
+                            } else {
+                                content
+                            }
+                        put(
+                            JSONObject().apply {
+                                put("role", role)
+                                put("content", payload)
+                            },
+                        )
+                    }
+                }
+            val requestBody =
+                JSONObject()
+                    .apply {
+                        put("model", model)
+                        put("max_tokens", maxTokens)
+                        put("messages", msgs)
+                    }.toString()
+                    .toRequestBody(jsonMediaType)
+
+            val request =
+                Request
+                    .Builder()
+                    .url(url)
+                    .addHeader("x-api-key", apiKey)
+                    .addHeader("anthropic-version", "2023-06-01")
+                    .addHeader("Content-Type", "application/json")
+                    .post(requestBody)
+                    .build()
+
+            val call = client.newCall(request)
+            val response = call.executeCancellable()
+            val body = response.body?.string() ?: error("Empty response body")
+            if (!response.isSuccessful) {
+                Log.e("LLMClient", "vision API error ${response.code}: $body")
+                error("API error ${response.code}: $body")
+            }
+            return JSONObject(body)
                 .getJSONArray("content")
                 .getJSONObject(0)
                 .getString("text")

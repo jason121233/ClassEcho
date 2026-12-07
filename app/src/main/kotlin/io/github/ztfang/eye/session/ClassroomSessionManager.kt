@@ -64,6 +64,7 @@ class ClassroomSessionManager
         private val knowledgeBase: LectureKnowledgeBase,
         private val settingsRepository: SettingsRepository,
         private val localAiRepository: LocalAiRepository,
+        private val llmClient: io.github.ztfang.eye.engine.translation.llm.LLMClient,
     ) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -73,6 +74,68 @@ class ClassroomSessionManager
 
         fun setAiBackend(backend: AiBackend) {
             scope.launch { settingsRepository.setAiBackend(backend) }
+        }
+
+        /**
+         * 课堂里拍照搜题：图片压到 1280px/JPEG 后直接走多模态大模型，
+         * 顺带把最近一段课堂转写塞进 user 消息，答案能贴合这节课的讲法。
+         */
+        suspend fun solvePhoto(bytes: ByteArray): Result<String> =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    if (!settingsRepository.isLlmConfigReady.first()) {
+                        error("尚未配置大模型，请到「设置 → API 设置」填写")
+                    }
+                    val bitmap =
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            ?: error("图片解码失败")
+                    val scaled = scaleDown(bitmap, 1280)
+                    val out = java.io.ByteArrayOutputStream()
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+                    if (scaled !== bitmap) scaled.recycle()
+                    bitmap.recycle()
+                    val base64 =
+                        android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                    val recent =
+                        synchronized(qaContextLock) {
+                            val all = qaContextRows.joinToString("\n")
+                            if (all.length > 1_600) all.takeLast(1_600) else all
+                        }
+                    val user =
+                        buildString {
+                            if (recent.isNotBlank()) {
+                                appendLine("【这节课最近的讲解】")
+                                appendLine(recent)
+                                appendLine()
+                            }
+                            append("请解答图片里的题目：先指出题面，再给解题步骤和最终答案。公式用 LaTeX，中文作答。")
+                        }
+                    llmClient.visionChat(
+                        messages =
+                            listOf(
+                                "system" to "你是课堂拍照搜题助手。若图片里不是题目，就直接说明看到了什么，不要编题。",
+                                "user" to user,
+                            ),
+                        imageBase64 = base64,
+                        mimeType = "image/jpeg",
+                        maxTokens = 2_048,
+                    )
+                }
+            }
+
+        private fun scaleDown(
+            source: android.graphics.Bitmap,
+            maxSide: Int,
+        ): android.graphics.Bitmap {
+            val longest = maxOf(source.width, source.height)
+            if (longest <= maxSide) return source
+            val ratio = maxSide.toFloat() / longest
+            return android.graphics.Bitmap.createScaledBitmap(
+                source,
+                (source.width * ratio).toInt().coerceAtLeast(1),
+                (source.height * ratio).toInt().coerceAtLeast(1),
+                true,
+            )
         }
 
         init {

@@ -6,4 +6,6 @@
     <!-- 对应 Context.getExternalFilesDir(null)/Exports/：历史记录导出的 txt 文件。
          导出必须走 FileProvider，直接用 Uri.fromFile 在 Android 7+ 会抛 FileUriExposedException。 -->
     <external-files-path name="exports" path="Exports/" />
+    <!-- 拍照搜题：相机 App 写入 cacheDir/camera/ 的临时照片 -->
+    <cache-path name="camera" path="camera/" />
 </paths>
