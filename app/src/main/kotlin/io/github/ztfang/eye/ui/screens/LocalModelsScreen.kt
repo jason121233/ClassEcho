@@ -253,7 +253,7 @@ fun LocalModelsScreen(
             LocalLlmRuntimeState.Unsupported -> "本机不支持本地模型"
             LocalLlmRuntimeState.Idle ->
                 if (selectedInstalled) "已启用 ${selectedModel.shortName}" else "尚未启用，0.5B / 1.5B 已内置"
-        } + " · 来源：" + if (aiBackend == AiBackend.LOCAL) "本地" else "云端"
+        } + " · 来源：" + aiBackend.displayName
     val bundledAsrCount = sherpaOnnxModels.count { it == SherpaOnnxModel.X_ASR_ZH_EN_960MS || it == SherpaOnnxModel.NEMOTRON_3_5_320MS_INT8 }
     val downloadedAsrCount =
         sherpaOnnxModels.count { model ->

@@ -8,6 +8,7 @@ import io.github.ztfang.eye.data.recording.MediaCodecRecorder
 import io.github.ztfang.eye.data.repository.SummaryCodec
 import io.github.ztfang.eye.domain.engine.asr.CloudTranscriber
 import io.github.ztfang.eye.domain.engine.qa.LectureKnowledgeBase
+import io.github.ztfang.eye.domain.model.AiBackend
 import io.github.ztfang.eye.domain.model.LectureSession
 import io.github.ztfang.eye.domain.model.LectureSummary
 import io.github.ztfang.eye.domain.model.LocalLlmModel
@@ -65,6 +66,14 @@ class ClassroomSessionManager
         private val localAiRepository: LocalAiRepository,
     ) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /** AI 三档来源（全本地 / 混合 / 全 API）；课堂内切换即时生效，答题与实时总结都读它。 */
+        val aiBackend: StateFlow<AiBackend> =
+            settingsRepository.aiBackend.stateIn(scope, SharingStarted.Eagerly, AiBackend.CLOUD)
+
+        fun setAiBackend(backend: AiBackend) {
+            scope.launch { settingsRepository.setAiBackend(backend) }
+        }
 
         init {
             // 进程被杀后，把遗留的“录制中”会话从分片恢复出来，避免记录永远停在“录制中”。
@@ -880,16 +889,27 @@ class ClassroomSessionManager
                 }
             if (chunk.isBlank()) return
             val previous = _liveSummary.value.lastOrNull().orEmpty()
+            // 三档来源决定总结走哪：全本地只许机上跑，全 API 只许云端，混合才本地优先再上云。
+            val mode = aiBackend.value
             val localReady = localSummaryEngine.isReady()
             liveSummaryJob =
                 scope.launch {
                     val result =
-                        if (localReady) {
+                        if (mode == AiBackend.CLOUD) {
+                            if (summarizeLecture.isCloudReady()) {
+                                summarizeLecture.complete(
+                                    LIVE_SUMMARY_SYSTEM,
+                                    buildLiveSummaryPrompt(previous, chunk),
+                                )
+                            } else {
+                                Result.failure(IllegalStateException("全 API 模式但未配置大模型"))
+                            }
+                        } else if (localReady) {
                             localSummaryEngine.complete(
                                 LIVE_SUMMARY_SYSTEM,
                                 buildLiveSummaryPrompt(previous, chunk),
                             )
-                        } else if (summarizeLecture.isCloudReady()) {
+                        } else if (mode == AiBackend.HYBRID && summarizeLecture.isCloudReady()) {
                             summarizeLecture.complete(
                                 LIVE_SUMMARY_SYSTEM,
                                 buildLiveSummaryPrompt(previous, chunk),

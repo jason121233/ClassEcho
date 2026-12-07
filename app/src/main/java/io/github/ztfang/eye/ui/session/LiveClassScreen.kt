@@ -87,6 +87,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import io.github.ztfang.eye.ClassroomAudioService
+import io.github.ztfang.eye.domain.model.AiBackend
 import io.github.ztfang.eye.domain.model.InputMode
 import io.github.ztfang.eye.domain.model.PostSessionTasks
 import io.github.ztfang.eye.domain.model.SessionConfig
@@ -138,6 +139,7 @@ fun LiveClassScreen(
     val progress by session.progress.collectAsState()
     // 本地模型的真实状态：弹窗里“本地总结”旁边要如实写“已就绪 / 正在释放 / 首次需释放”
     val localModel by session.localModelStatus.collectAsState()
+    val aiBackend by session.aiBackend.collectAsState()
 
     var showEndDialog by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -498,6 +500,8 @@ fun LiveClassScreen(
     if (showSettings && !finishing) {
         ClassroomSettingsSheet(
             config = config,
+            aiBackend = aiBackend,
+            onAiBackendChange = session::setAiBackend,
             onDismiss = { showSettings = false },
             onConfigChange = { next ->
                 val previous = config
@@ -525,6 +529,8 @@ fun LiveClassScreen(
 @Composable
 private fun ClassroomSettingsSheet(
     config: SessionConfig,
+    aiBackend: AiBackend,
+    onAiBackendChange: (AiBackend) -> Unit,
     onDismiss: () -> Unit,
     onConfigChange: (SessionConfig) -> Unit,
 ) {
@@ -619,6 +625,45 @@ private fun ClassroomSettingsSheet(
                             FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = config.inputMode == mode,
+                                borderColor = NightLine,
+                                selectedBorderColor = Accent,
+                            ),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text("AI 来源", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                aiBackend.summary,
+                color = InkMuted,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AiBackend.entries.forEach { mode ->
+                    FilterChip(
+                        selected = aiBackend == mode,
+                        onClick = { onAiBackendChange(mode) },
+                        label = {
+                            Text(
+                                mode.displayName,
+                                fontSize = 13.sp,
+                                fontWeight = if (aiBackend == mode) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        colors =
+                            FilterChipDefaults.filterChipColors(
+                                containerColor = Night,
+                                labelColor = InkMuted,
+                                selectedContainerColor = Accent,
+                                selectedLabelColor = Night,
+                            ),
+                        border =
+                            FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = aiBackend == mode,
                                 borderColor = NightLine,
                                 selectedBorderColor = Accent,
                             ),

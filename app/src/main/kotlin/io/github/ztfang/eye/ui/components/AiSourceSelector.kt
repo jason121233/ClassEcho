@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.sp
 import io.github.ztfang.eye.domain.model.AiBackend
 
 /**
- * AI 来源双段选择：云端 API / 本地模型（免费）。
+ * AI 来源三档选择：全本地 / 混合 / 全 API。
  * 选中态用主题色实底 + 白字，和降噪/ASR 的 ChoiceChip 保持一致。
  */
 @Composable
@@ -44,20 +44,28 @@ fun AiSourceSelector(
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Segment(
-                label = "云端 API",
-                subtitle = "更快、更聪明，按量计费",
-                selected = selected == AiBackend.CLOUD,
-                enabled = true,
-                modifier = Modifier.weight(1f),
-                onClick = { onSelect(AiBackend.CLOUD) },
-            )
-            Segment(
-                label = "本地模型",
-                subtitle = if (localSupported) "完全离线，不花 API 钱" else "本机不支持（需 Android 9+ / arm64）",
+                label = "全本地",
+                subtitle = if (localSupported) "离线，不花 API 钱" else "本机不支持（需 Android 9+ / arm64）",
                 selected = selected == AiBackend.LOCAL,
                 enabled = localSupported,
                 modifier = Modifier.weight(1f),
                 onClick = { onSelect(AiBackend.LOCAL) },
+            )
+            Segment(
+                label = "混合",
+                subtitle = "本地先答，把握不足上云",
+                selected = selected == AiBackend.HYBRID,
+                enabled = localSupported,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(AiBackend.HYBRID) },
+            )
+            Segment(
+                label = "全 API",
+                subtitle = "更快更准，按量计费",
+                selected = selected == AiBackend.CLOUD,
+                enabled = true,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(AiBackend.CLOUD) },
             )
         }
     }

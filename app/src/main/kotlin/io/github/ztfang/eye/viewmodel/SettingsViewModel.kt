@@ -115,7 +115,7 @@ class SettingsViewModel
         fun selectAiBackend(backend: AiBackend) {
             viewModelScope.launch {
                 settingsRepository.setAiBackend(backend)
-                if (backend == AiBackend.LOCAL) {
+                if (backend != AiBackend.CLOUD) {
                     prepareSelectedModelIfNeeded()
                 }
             }
@@ -124,7 +124,7 @@ class SettingsViewModel
         fun selectLocalLlmModel(id: String) {
             viewModelScope.launch {
                 settingsRepository.setLocalLlmModelId(id)
-                if (settingsRepository.aiBackend.first() == AiBackend.LOCAL) {
+                if (settingsRepository.aiBackend.first() != AiBackend.CLOUD) {
                     prepareSelectedModelIfNeeded()
                 }
             }

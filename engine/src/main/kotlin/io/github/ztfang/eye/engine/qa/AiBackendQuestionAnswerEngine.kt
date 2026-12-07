@@ -46,9 +46,11 @@ class AiBackendQuestionAnswerEngine
             val needsFallback = localAnswer == null || localConfidence < threshold
             if (!needsFallback) return localResult
 
-            if (!settings.localCloudFallbackEnabled.first()) {
-                return keepLocal(localResult, "未开启云端补答，保留本地答案")
+            // 全本地档：不论把握高低都不联网，答案照给，只标注本地把握度。
+            if (backend == AiBackend.LOCAL) {
+                return keepLocal(localResult, "全本地模式（本地把握 ${percent(localConfidence)}%），未调用云端")
             }
+
             if (!settings.isLlmConfigReady.first()) {
                 return keepLocal(localResult, "未配置云端 API，保留本地答案")
             }
