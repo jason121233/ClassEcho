@@ -34,7 +34,7 @@ class ClassroomAudioService : Service() {
         createChannel()
         val notification =
             NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_echo)
                 .setContentTitle("课堂回声")
                 .setContentText("正在记录本节课")
                 .setContentIntent(openAppIntent())

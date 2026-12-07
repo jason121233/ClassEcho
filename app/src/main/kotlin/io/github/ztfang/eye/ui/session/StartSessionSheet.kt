@@ -136,6 +136,15 @@ private fun SessionConfigForm(
                     } else {
                         initial.asrModel
                     },
+                // 开始页不再摆这些开关，默认全开；要关哪个，进课堂后点设置即时改。
+                recordAudio = true,
+                transcribe = true,
+                liveTranslation = true,
+                liveQa = true,
+                showTranscript = true,
+                showOriginal = true,
+                showTranslation = true,
+                showAnswer = true,
             ),
         )
     }
@@ -174,139 +183,31 @@ private fun SessionConfigForm(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // 一句话选模式：三种最常见的目标，选完就能开始。
-            // 旧版这里是 4 个预设 chip + 7 个开关 + 3 组 chip（翻译/降噪/ASR）+ 3 个显示开关，
-            // 一屏放不下，用户必须先读懂 17 个控件才能上课。细项收进「更多设置」。
-            Text("这节课要做什么", style = MaterialTheme.typography.titleSmall)
-            ModeOption(
-                title = "完整课堂",
-                desc = "录音 + 实时字幕 + 翻译 + 课堂答题，课后可生成总结",
-                selected = config.sameModeAs(SessionConfig.FULL),
-                onClick = { config = SessionConfig.FULL.copy(translationEngine = config.translationEngine) },
-            )
-            ModeOption(
-                title = "只看答案",
-                desc = "录音 + 字幕 + 答题，屏幕上只留老师提问和答案",
-                selected = config.sameModeAs(SessionConfig.ANSWERS_ONLY),
-                onClick = { config = SessionConfig.ANSWERS_ONLY.copy(translationEngine = config.translationEngine) },
-            )
-            ModeOption(
-                title = "纯录音",
-                desc = "只存音频，不转录、不联网、零费用",
-                selected = config.sameModeAs(SessionConfig.RECORDER_ONLY),
-                onClick = { config = SessionConfig.RECORDER_ONLY.copy(translationEngine = config.translationEngine) },
-            )
-
-            // 翻译方式：只有开了实时翻译才出现，避免“关着翻译还让人选引擎”。
-            if (config.liveTranslation) {
-                HorizontalDivider()
-                Text("翻译方式", style = MaterialTheme.typography.titleSmall)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    ChoiceChip(
-                        text = "本地 ML Kit",
-                        selected = config.translationEngine == TranslationEngine.LOCAL,
-                        onClick = { config = config.copy(translationEngine = TranslationEngine.LOCAL) },
-                    )
-                    ChoiceChip(
-                        text = "云端 API",
-                        selected = config.translationEngine == TranslationEngine.CLOUD,
-                        onClick = { config = config.copy(translationEngine = TranslationEngine.CLOUD) },
-                    )
-                    ChoiceChip(
-                        text = "AI 大模型",
-                        selected = config.translationEngine == TranslationEngine.AI,
-                        onClick = { config = config.copy(translationEngine = TranslationEngine.AI) },
-                    )
-                }
-                Text(
-                    when (config.translationEngine) {
-                        TranslationEngine.LOCAL -> "离线运行，不联网、不计费；首次使用某语言对会下载 ML Kit 语言包。"
-                        TranslationEngine.CLOUD -> "调用已选的云端服务（Papago / 百度 / DeepL 等），按服务商计费。"
-                        TranslationEngine.AI -> "用已配置的大模型逐句翻译，按 token 计费。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // v1.8：开始页只问两件事——课程名 + 语音识别模型。
+            // 翻译 / 答题 / 转写 / 分屏全部收进课堂内的设置弹层，改的时候不用重开课程。
+            Text("语音识别模型", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip(
+                    text = "X-ASR 实时",
+                    selected = config.asrModel == SessionConfig.ASR_X_ASR,
+                    onClick = { config = config.copy(asrModel = SessionConfig.ASR_X_ASR) },
+                )
+                ChoiceChip(
+                    text = if (fireRedReady) "FireRed 高精度" else "FireRed 未下载",
+                    selected = config.asrModel == SessionConfig.ASR_FIRE_RED,
+                    enabled = fireRedReady,
+                    onClick = { config = config.copy(asrModel = SessionConfig.ASR_FIRE_RED) },
                 )
             }
-
-            TextButton(
-                onClick = { advanced = !advanced },
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-            ) {
-                Text(if (advanced) "收起更多设置" else "更多设置")
-            }
-
-            if (advanced) {
-                HorizontalDivider()
-                Text("处理", style = MaterialTheme.typography.titleSmall)
-                SwitchRow("保存录音", "下课后可回听 / 云端精修", config.recordAudio) {
-                    config = config.copy(recordAudio = it)
-                }
-                if (config.recordAudio) {
-                    SwitchRow("高音质录音", "128 kbps；默认 64 kbps 约 43 MB/90 分钟", config.highQualityAudio) {
-                        config = config.copy(highQualityAudio = it)
-                    }
-                }
-                SwitchRow("实时转录", "离线 ASR，屏幕上出文字", config.transcribe) {
-                    config =
-                        if (!it && (config.liveTranslation || config.liveQa)) {
-                            // 翻译和答题都依赖转录；关掉转录时一并关掉，避免“开着却永远没结果”。
-                            config.copy(transcribe = false, liveTranslation = false, liveQa = false)
-                        } else {
-                            config.copy(transcribe = it)
-                        }
-                }
-                SwitchRow("实时翻译", "逐句翻译成目标语言", config.liveTranslation) {
-                    config = config.copy(liveTranslation = it, transcribe = config.transcribe || it)
-                }
-                SwitchRow("实时答题", "检测老师提问并给出答案", config.liveQa) {
-                    config = config.copy(liveQa = it, transcribe = config.transcribe || it)
-                }
-
-                Text("识别模型", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChoiceChip(
-                        text = "X-ASR 实时",
-                        selected = config.asrModel == SessionConfig.ASR_X_ASR,
-                        onClick = { config = config.copy(asrModel = SessionConfig.ASR_X_ASR) },
-                    )
-                    ChoiceChip(
-                        text = if (fireRedReady) "FireRed 高精度" else "FireRed 未下载",
-                        selected = config.asrModel == SessionConfig.ASR_FIRE_RED,
-                        enabled = fireRedReady,
-                        onClick = { config = config.copy(asrModel = SessionConfig.ASR_FIRE_RED) },
-                    )
-                }
-                Text(
-                    if (fireRedReady) {
-                        "高精度档：仅中文课生效，句末约 1–3 秒定稿；占用约 740MB。"
-                    } else {
-                        "FireRed 未下载，需先到「设置 → 本地模型 → 语音识别」下载（约 740MB）。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                HorizontalDivider()
-                Text("显示", style = MaterialTheme.typography.titleSmall)
-                SwitchRow("显示原文", "关掉后仍然照常转录并保存", config.showOriginal) {
-                    config = config.copy(showOriginal = it)
-                }
-                SwitchRow("显示译文", "翻译处理仍按上方开关执行", config.showTranslation) {
-                    config = config.copy(showTranslation = it)
-                }
-                SwitchRow("显示答案", "提问时在字幕下方单独显示", config.showAnswer) {
-                    config = config.copy(showAnswer = it)
-                }
-            }
-
-            if (!config.showOriginal && !config.showTranslation && config.transcribe) {
-                Text("字幕区会收起，只保留答案区", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Text(
+                if (fireRedReady) {
+                    "高精度档：仅中文课生效，句末约 1–3 秒定稿；占用约 740MB。进课堂后还能随时开关翻译、答题和分屏。"
+                } else {
+                    "FireRed 未下载，需先到「设置 → 本地模型 → 语音识别」下载（约 740MB）。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (!config.hasAnyProcessing) {
                 Text("至少开启一项处理，否则这节课没有任何产物", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }

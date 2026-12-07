@@ -235,6 +235,17 @@ class ClassroomSessionManager
         private var qaRequestInFlight = false
 
         /**
+         * 「等下一句再回判」缓存的提问。
+         *
+         * 老师的问句收口后先不答：等下一句开始（第一个 partial 或下一条 final）才去答，
+         * 给「是不是说给你们听的」留一个判断窗口，也避免老师自问自答时插嘴。
+         * 若下一句一直不来（老师等你们回答），[ANSWER_DEFER_TIMEOUT_MS] 后兜底作答。
+         */
+        private var deferredQuestion: String? = null
+        private var deferredContext: List<String> = emptyList()
+        private var deferredJob: Job? = null
+
+        /**
          * 从上一问开始的课堂上下文。
          *
          * 只保留 final 行，避免 partial 反复改写污染上下文；一旦识别出新问题，
@@ -503,6 +514,8 @@ class ClassroomSessionManager
             if (!_config.value.transcribe) return
             val clean = text.trim()
             if (clean.isBlank()) return
+            // 下一句开始记录，说明上一句的「提问窗口」结束了：这时才回判上一句是否要答。
+            flushDeferredAnswer()
             // 本堂课全文进入本地知识库：后面的提问可以用到更早讲过的定义/公式，
             // 而不只是最近 5 行上下文。
             knowledgeBase.appendTranscript(clean)
@@ -533,7 +546,7 @@ class ClassroomSessionManager
                 _detectedQuestion.value = clean
                 Log.d(TAG, "detected question: $clean")
                 // 手动模式下只识别、不请求；等用户点底部按钮再答。
-                if (_autoAnswer.value) requestAnswer(clean, context)
+                if (_autoAnswer.value) deferAnswer(clean, context)
             } else {
                 appendQaContext(clean)
             }
@@ -711,6 +724,8 @@ class ClassroomSessionManager
             if (!_config.value.liveQa) return
             val clean = text.trim()
             if (clean.length < 6) return
+            // 新的一句开始上屏：上一句如果是提问，现在可以答了
+            flushDeferredAnswer(clean)
             if (!isQuestionForCurrentMode(clean)) return
 
             val now = System.currentTimeMillis()
@@ -726,8 +741,59 @@ class ClassroomSessionManager
                     detectedQuestionContext = context
                     _detectedQuestion.value = clean
                     Log.d(TAG, "partial question: $clean context=${context.size}")
-                    if (_autoAnswer.value) requestAnswer(clean, context)
+                    if (_autoAnswer.value) deferAnswer(clean, context)
                 }
+        }
+
+        /**
+         * 把已判定的提问挂起，等下一句开始再答。
+         *
+         * 与「识别到就立刻答」相比，多了一个句间窗口：老师自问自答、或只是口头禅式的
+         * 「对不对」时，下一句马上接上，这一问就直接作废，不会抢话。
+         */
+        private fun deferAnswer(question: String, context: List<String>) {
+            deferredQuestion = question
+            deferredContext = context
+            deferredJob?.cancel()
+            deferredJob =
+                scope.launch {
+                    delay(ANSWER_DEFER_TIMEOUT_MS)
+                    flushDeferredAnswer()
+                }
+        }
+
+        /**
+         * 兑现挂起的提问。
+         *
+         * [newText] 是刚上屏的新句：如果它其实就是同一句（老师还在说这一问），不能算
+         * 「下一句开始了」，直接跳过；传 null 表示超时兜底，无条件兑现。
+         */
+        private fun flushDeferredAnswer(newText: String? = null) {
+            val question = deferredQuestion ?: return
+            if (newText != null) {
+                val a = QuestionRuleFilter.normalize(question)
+                val b = QuestionRuleFilter.normalize(newText)
+                val sameSentence =
+                    a == b || QuestionRuleFilter.similar(a, b) ||
+                        (a.length >= 6 && b.length >= 6 && a.take(6) == b.take(6))
+                if (sameSentence) return
+            }
+            if (!isActive() || _isPaused.value || !_config.value.liveQa || !_autoAnswer.value) {
+                deferredQuestion = null
+                deferredContext = emptyList()
+                deferredJob?.cancel()
+                deferredJob = null
+                return
+            }
+            // 上一问还在答：保留，等这次请求结束时的排队逻辑接走
+            if (_qaThinking.value || qaRequestInFlight) return
+            val context = deferredContext
+            deferredQuestion = null
+            deferredContext = emptyList()
+            deferredJob?.cancel()
+            deferredJob = null
+            Log.d(TAG, "deferred answer fired: $question")
+            requestAnswer(question, context)
         }
 
         fun clearAnswer() {
@@ -742,6 +808,10 @@ class ClassroomSessionManager
             partialQaJob?.cancel()
             partialQaJob = null
             lastPartialQuestion = null
+            deferredQuestion = null
+            deferredContext = emptyList()
+            deferredJob?.cancel()
+            deferredJob = null
             clearQaContext()
         }
 
@@ -763,6 +833,18 @@ class ClassroomSessionManager
                 return
             }
             answerPendingIfAuto()
+        }
+
+        /**
+         * 课堂进行中就地把配置改掉，立即生效（显示开关、输入方式、置信度门槛）。
+         *
+         * 只改 [SessionConfig] 里那些运行时可变的字段；asrModel / 录音质量这类
+         * 需要重开引擎的项，仍由开始页决定，不在课堂中途改。
+         */
+        fun updateConfig(transform: (SessionConfig) -> SessionConfig) {
+            val old = _config.value
+            val next = transform(old)
+            if (next != old) _config.value = next
         }
 
         /** 自动模式下，把「已识别但还没答」的上一问补答；已答过的不重复扣费。 */
@@ -1250,6 +1332,9 @@ class ClassroomSessionManager
         companion object {
             private const val TAG = "ClassEchoQA"
             private const val PARTIAL_QA_DEBOUNCE_MS = 900L
+
+            /** 提问挂起多久还没等到下一句，就兜底作答（老师在等你们回答时不能一直不答）。 */
+            private const val ANSWER_DEFER_TIMEOUT_MS = 8_000L
             private const val MAX_QA_HISTORY = 40
             private const val MAX_QA_CONTEXT_ROWS = 14
             private const val MAX_QA_CONTEXT_CHARS = 1_800

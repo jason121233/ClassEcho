@@ -17,6 +17,26 @@ enum class DenoiseMode {
 }
 
 /**
+ * 课堂输入方式。
+ *
+ * Android 上内置 ASR 与输入法语音输入会抢同一个麦克风，多数机型只允许一路采集，
+ * 因此二者互斥：选 [IME] 就停掉内置录音，改由用户自己的输入法（豆包 / 微信）
+ * 把话转成文字，存进同一条字幕流。
+ */
+enum class InputMode {
+    BUILTIN,
+    IME,
+    ;
+
+    val displayName: String
+        get() =
+            when (this) {
+                BUILTIN -> "内置识别"
+                IME -> "输入法输入"
+            }
+}
+
+/**
  * 一节课的处理 / 显示配置（v1.3 两层开关模型）。
  *
  * 处理层字段决定「跑不跑」，会进入采集、ASR、LLM、存储的分支；
@@ -37,9 +57,15 @@ data class SessionConfig(
     val asrModel: String = ASR_X_ASR,
     val highQualityAudio: Boolean = false,
     // ---- 显示层：只影响渲染，不影响任何计算 ----
+    val showTranscript: Boolean = true,
     val showOriginal: Boolean = true,
     val showTranslation: Boolean = true,
     val showAnswer: Boolean = true,
+    // ---- 课堂内可实时调整 ----
+    /** 输入方式；切到 [InputMode.IME] 会停掉内置录音，把麦克风让给输入法。 */
+    val inputMode: InputMode = InputMode.BUILTIN,
+    /** 本地模型对「这句是不是提问」的置信度门槛，低于它才改走 API / 判为非提问。 */
+    val qaConfidenceThreshold: Float = 0.55f,
 ) {
     /** 至少开一个处理项，否则这节课没有任何产物。 */
     val hasAnyProcessing: Boolean

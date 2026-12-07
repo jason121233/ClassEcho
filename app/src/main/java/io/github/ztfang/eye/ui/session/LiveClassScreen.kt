@@ -2,6 +2,25 @@ package io.github.ztfang.eye.ui.session
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,7 +87,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import io.github.ztfang.eye.ClassroomAudioService
+import io.github.ztfang.eye.domain.model.InputMode
 import io.github.ztfang.eye.domain.model.PostSessionTasks
+import io.github.ztfang.eye.domain.model.SessionConfig
 import io.github.ztfang.eye.domain.model.QaResult
 import io.github.ztfang.eye.domain.model.QaSource
 import io.github.ztfang.eye.domain.model.SubtitleType
@@ -118,6 +139,11 @@ fun LiveClassScreen(
     val localModel by session.localModelStatus.collectAsState()
 
     var showEndDialog by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    // 手动输入框的草稿；输入法语音识别的结果就落在这里，提交后并入字幕流。
+    var manualDraft by remember { mutableStateOf("") }
+    // 转写块在上下分屏里占的权重，拖动分隔条改它；重进页面保持上次比例。
+    var transcriptWeight by rememberSaveable { mutableFloatStateOf(3f) }
     var summaryChoice by remember { mutableStateOf<SummaryBackend?>(null) }
     var finishing by remember { mutableStateOf(false) }
     var finishError by remember { mutableStateOf<String?>(null) }
@@ -219,91 +245,113 @@ fun LiveClassScreen(
                 .background(Night)
                 .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // ===== 实时转录 =====
-            // 显示层开关（显示原文/译文/答案）以前只被旧悬浮窗读取，全屏课堂完全无视，
-            // 于是“关掉显示原文”这节课照样满屏原文 —— 开关形同虚设。
-            val showTranscript = config.showOriginal || config.showTranslation
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(if (config.showAnswer) 3f else 1f)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF101722), Night, Night),
-                            ),
-                        ),
-            ) {
-                TranscriptPane(
-                    lines = lines,
-                    listState = listState,
-                    paused = paused,
-                    transcribe = config.transcribe,
-                    showOriginal = config.showOriginal,
-                    showTranslation = config.showTranslation,
-                    runtimeError = runtimeError,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                LiveHeader(
-                    courseName = courseName,
-                    elapsedMs = elapsed,
-                    paused = paused,
-                    finishing = finishing,
-                    onEnd = {
-                        summaryChoice = null
-                        showEndDialog = true
-                    },
-                    onTogglePause = {
-                        if (finishing) return@LiveHeader
-                        if (paused) {
-                            session.resumeSession()
+        Column(modifier = Modifier.fillMaxSize().imePadding()) {
+            LiveHeader(
+                courseName = courseName,
+                elapsedMs = elapsed,
+                paused = paused,
+                finishing = finishing,
+                onEnd = {
+                    summaryChoice = null
+                    showEndDialog = true
+                },
+                onSettings = { showSettings = true },
+                onTogglePause = {
+                    if (finishing) return@LiveHeader
+                    if (paused) {
+                        session.resumeSession()
+                        if (config.inputMode == InputMode.BUILTIN) {
                             ClassroomAudioService.start(context, clearSubtitle = false)
-                        } else {
-                            session.pauseSession()
-                            subtitleManager.stopAudioProcessing(clearSubtitle = false)
-                            // 暂停时连前台服务一起停：释放麦克风、去掉常驻通知；
-                            // 点“继续”再由 ClassroomAudioService.start 恢复。
-                            ClassroomAudioService.stop(context, preserveSubtitles = true)
                         }
-                    },
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
-            }
+                    } else {
+                        session.pauseSession()
+                        subtitleManager.stopAudioProcessing(clearSubtitle = false)
+                        // 暂停时连前台服务一起停：释放麦克风、去掉常驻通知；
+                        // 点“继续”再由 ClassroomAudioService.start 恢复。
+                        ClassroomAudioService.stop(context, preserveSubtitles = true)
+                    }
+                },
+            )
 
-            if (config.showAnswer) {
-                // ===== 明确分隔线 =====
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color.Transparent, Accent.copy(alpha = 0.65f), Color.Transparent),
-                                ),
-                            ),
-                )
-
-                // ===== 下 2/5：上一个问题与答案（没有提问时收成一条提示） =====
-                val answerIdle =
-                    answerHistory.isEmpty() && detectedQuestion == null && !qaThinking && notice == null
-                AnswerPane(
-                    history = answerHistory,
-                    detectedQuestion = detectedQuestion,
-                    thinking = qaThinking,
-                    liveQa = config.liveQa,
-                    autoAnswer = autoAnswer,
+            val showTranscript = config.showTranscript
+            val showAnswer = config.showAnswer
+            val totalWeight = 5f
+            if (!showTranscript && !showAnswer) {
+                MinimalRecordingPane(
                     paused = paused,
-                    notice = notice,
-                    onAutoAnswerChange = session::setAutoAnswer,
-                    onAnswerNow = session::answerLatestQuestion,
-                    compact = answerIdle,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(if (answerIdle) 0.55f else 2f),
+                    elapsedMs = elapsed,
+                    onOpenSettings = { showSettings = true },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
+            } else {
+                BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val totalPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (showTranscript) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .weight(transcriptWeight)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color(0xFF101722), Night, Night),
+                                            ),
+                                        ),
+                            ) {
+                                TranscriptPane(
+                                    lines = lines,
+                                    listState = listState,
+                                    paused = paused,
+                                    transcribe = config.transcribe,
+                                    showOriginal = config.showOriginal,
+                                    showTranslation = config.showTranslation,
+                                    runtimeError = runtimeError,
+                                    inputMode = config.inputMode,
+                                    draft = manualDraft,
+                                    onDraftChange = { manualDraft = it },
+                                    onSubmitDraft = {
+                                        val text = manualDraft
+                                        manualDraft = ""
+                                        subtitleManager.appendManualLine(text)
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+
+                        if (showTranscript && showAnswer) {
+                            SplitHandle(
+                                onDrag = { dy ->
+                                    transcriptWeight =
+                                        (transcriptWeight - dy / totalPx * totalWeight)
+                                            .coerceIn(1.2f, totalWeight - 1.2f)
+                                },
+                            )
+                        }
+
+                        if (showAnswer) {
+                            val answerIdle =
+                                answerHistory.isEmpty() && detectedQuestion == null && !qaThinking && notice == null
+                            AnswerPane(
+                                history = answerHistory,
+                                detectedQuestion = detectedQuestion,
+                                thinking = qaThinking,
+                                liveQa = config.liveQa,
+                                autoAnswer = autoAnswer,
+                                paused = paused,
+                                notice = notice,
+                                onAutoAnswerChange = session::setAutoAnswer,
+                                onAnswerNow = session::answerLatestQuestion,
+                                compact = answerIdle,
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .weight(if (showTranscript) totalWeight - transcriptWeight else 1f),
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -393,6 +441,188 @@ fun LiveClassScreen(
             },
         )
     }
+
+    if (showSettings && !finishing) {
+        ClassroomSettingsSheet(
+            config = config,
+            onDismiss = { showSettings = false },
+            onConfigChange = { next ->
+                val previous = config
+                session.updateConfig { next }
+                // 输入方式切换要真的把麦克风交出去 / 收回来，否则只是改了个字段
+                if (next.inputMode != previous.inputMode) {
+                    if (next.inputMode == InputMode.IME) {
+                        subtitleManager.stopAudioProcessing(clearSubtitle = false)
+                        ClassroomAudioService.stop(context, preserveSubtitles = true)
+                    } else if (!paused) {
+                        ClassroomAudioService.start(context, clearSubtitle = false)
+                    }
+                }
+            },
+        )
+    }
+}
+
+/**
+ * 课堂设置：全部项即时生效，关掉弹窗就继续上课，不需要重开课程。
+ *
+ * 顺序按「屏幕上最先看到什么」排：转写 → 翻译 → 答题 → 输入方式 → 阈值。
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun ClassroomSettingsSheet(
+    config: SessionConfig,
+    onDismiss: () -> Unit,
+    onConfigChange: (SessionConfig) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = NightRaised,
+        dragHandle = {
+            Box(
+                modifier =
+                    Modifier
+                        .padding(vertical = 12.dp)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .background(NightLine, RoundedCornerShape(4.dp)),
+            )
+        },
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("课堂设置", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "改动即时生效，不影响已经录下的内容。",
+                color = InkMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+
+            SettingSwitchRow(
+                title = "实时转写",
+                subtitle = "关掉后屏幕只剩录音状态，文字照常保存",
+                checked = config.showTranscript,
+                onCheckedChange = { onConfigChange(config.copy(showTranscript = it)) },
+            )
+            SettingSwitchRow(
+                title = "翻译",
+                subtitle = "打开后译文跟着原文同屏显示",
+                checked = config.showTranslation,
+                // 显示开关和处理开关必须一起动，否则会出现「打开了翻译却一直不翻」
+                onCheckedChange = { onConfigChange(config.copy(showTranslation = it, liveTranslation = it)) },
+            )
+            SettingSwitchRow(
+                title = "课堂答题",
+                subtitle = "识别到老师的提问时自动作答",
+                checked = config.liveQa,
+                onCheckedChange = { onConfigChange(config.copy(liveQa = it)) },
+            )
+
+            Spacer(Modifier.height(10.dp))
+            Text("输入方式", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "内置识别和输入法会抢同一个麦克风，只能二选一。",
+                color = InkMuted,
+                fontSize = 12.sp,
+            )
+            Row(
+                modifier = Modifier.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                InputMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = config.inputMode == mode,
+                        onClick = { onConfigChange(config.copy(inputMode = mode)) },
+                        label = {
+                            Text(
+                                mode.displayName,
+                                fontSize = 13.sp,
+                                fontWeight = if (config.inputMode == mode) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        colors =
+                            FilterChipDefaults.filterChipColors(
+                                containerColor = Night,
+                                labelColor = InkMuted,
+                                selectedContainerColor = Accent,
+                                selectedLabelColor = Night,
+                            ),
+                        border =
+                            FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = config.inputMode == mode,
+                                borderColor = NightLine,
+                                selectedBorderColor = Accent,
+                            ),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("本地判定置信度门槛", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${(config.qaConfidenceThreshold * 100).toInt()}%",
+                    color = Accent,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                "本地模型对「这句是不是提问」的把握低于这个值时，就不自动作答。调低更积极、调高更保守。",
+                color = InkMuted,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            Slider(
+                value = config.qaConfidenceThreshold,
+                onValueChange = { onConfigChange(config.copy(qaConfidenceThreshold = it)) },
+                valueRange = 0.3f..0.9f,
+                steps = 11,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = Ink, fontSize = 15.sp)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, color = InkMuted, fontSize = 12.sp, lineHeight = 17.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors =
+                SwitchDefaults.colors(
+                    checkedThumbColor = Night,
+                    checkedTrackColor = Accent,
+                    uncheckedThumbColor = InkMuted,
+                    uncheckedTrackColor = NightLine,
+                ),
+        )
+    }
 }
 
 @Composable
@@ -435,6 +665,7 @@ private fun LiveHeader(
     paused: Boolean,
     finishing: Boolean,
     onEnd: () -> Unit,
+    onSettings: () -> Unit,
     onTogglePause: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -488,7 +719,23 @@ private fun LiveHeader(
                     )
                 }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                onClick = onSettings,
+                enabled = !finishing,
+                shape = RoundedCornerShape(50),
+                color = Color(0xFF17222B),
+            ) {
+                Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        contentDescription = "课堂设置",
+                        tint = InkMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
             HeaderButton(
                 text = if (paused) "继续" else "暂停",
                 icon = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
@@ -543,98 +790,260 @@ private fun TranscriptPane(
     showOriginal: Boolean,
     showTranslation: Boolean,
     runtimeError: String?,
+    inputMode: InputMode,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    onSubmitDraft: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!transcribe) {
-        EmptyPane(
-            icon = Icons.Filled.GraphicEq,
-            title = "本课只录音，不转写",
-            subtitle = "需要实时文字时，新建课程时打开「实时转录」。",
-            modifier = modifier,
-        )
-        return
-    }
-    if (!showOriginal && !showTranslation) {
-        EmptyPane(
-            icon = Icons.Filled.VisibilityOff,
-            title = "字幕已隐藏",
-            subtitle = "按这节课的设置，原文与译文都不显示；录音、转录和保存仍在正常进行。",
-            modifier = modifier,
-        )
-        return
-    }
-    if (lines.isEmpty()) {
-        val title =
+    val imeMode = inputMode == InputMode.IME
+    Column(modifier = modifier) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                paused -> "课堂已暂停"
-                !runtimeError.isNullOrBlank() -> "暂时无法转写"
-                else -> "正在聆听课堂…"
+                !transcribe -> EmptyPane(
+                    icon = Icons.Filled.GraphicEq,
+                    title = "本课只录音，不转写",
+                    subtitle = "需要实时文字时，新建课程时打开「实时转录」。",
+                    modifier = Modifier.fillMaxSize(),
+                )
+                !showOriginal && !showTranslation -> EmptyPane(
+                    icon = Icons.Filled.VisibilityOff,
+                    title = "字幕已隐藏",
+                    subtitle = "按这节课的设置，原文与译文都不显示；录音、转录和保存仍在正常进行。",
+                    modifier = Modifier.fillMaxSize(),
+                )
+                lines.isEmpty() -> {
+                    val title =
+                        when {
+                            paused -> "课堂已暂停"
+                            !runtimeError.isNullOrBlank() -> "暂时无法转写"
+                            imeMode -> "用你习惯的输入法说话"
+                            else -> "正在聆听课堂…"
+                        }
+                    val subtitle =
+                        when {
+                            paused -> "点头顶的「继续」，录音和识别会一起恢复。"
+                            !runtimeError.isNullOrBlank() -> runtimeError
+                            imeMode -> "点下面的输入框，用豆包 / 微信输入法的语音键说一句，识别结果会直接进字幕，再走翻译和答题。"
+                            else -> "老师开始说话后，文字会实时出现在这里。"
+                        }
+                    EmptyPane(
+                        icon = if (imeMode) Icons.Filled.QuestionAnswer else Icons.Filled.GraphicEq,
+                        title = title,
+                        subtitle = subtitle,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                else -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding =
+                        androidx.compose.foundation.layout.PaddingValues(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = 18.dp,
+                            bottom = 22.dp,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    itemsIndexed(lines) { index, line ->
+                        val isLast = index == lines.lastIndex
+                        val partial = line.subtitleType == SubtitleType.PARTIAL
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (showOriginal) {
+                                Text(
+                                    text = if (partial) "${line.sourceText}…" else line.sourceText,
+                                    color = if (partial) Ink.copy(alpha = 0.58f) else Ink.copy(alpha = if (isLast) 1f else 0.82f),
+                                    fontSize = if (isLast) 21.sp else 18.sp,
+                                    lineHeight = if (isLast) 31.sp else 27.sp,
+                                    fontWeight = if (isLast) FontWeight.Medium else FontWeight.Normal,
+                                )
+                            }
+                            // 译文和原文一样时不再重复显示一行：源语言=目标语言（或引擎原样返回）时，
+                            // 旧版会在每句下面再印一遍几乎相同的句子，看着像识别重复。
+                            val translated = line.translatedText.trim()
+                            val duplicateOfSource = translated.isNotEmpty() && translated == line.sourceText.trim()
+                            if (showTranslation && translated.isNotEmpty() && !duplicateOfSource) {
+                                if (showOriginal) Spacer(Modifier.height(5.dp))
+                                Text(
+                                    text = translated,
+                                    color = AccentBlue.copy(alpha = if (partial) 0.55f else 0.92f),
+                                    fontSize = if (showOriginal) 15.sp else 18.sp,
+                                    lineHeight = if (showOriginal) 22.sp else 27.sp,
+                                )
+                            }
+                            if (isLast) {
+                                Spacer(Modifier.height(6.dp))
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .width(34.dp)
+                                            .height(2.dp)
+                                            .background(Accent.copy(alpha = 0.75f), RoundedCornerShape(2.dp)),
+                                )
+                            }
+                        }
+                    }
+                }
             }
-        val subtitle =
-            when {
-                paused -> "点右上角「继续」，录音和识别会一起恢复。"
-                !runtimeError.isNullOrBlank() -> runtimeError
-                else -> "老师开始说话后，文字会实时出现在这里。"
-            }
-        EmptyPane(
-            icon = Icons.Filled.GraphicEq,
-            title = title,
-            subtitle = subtitle,
-            modifier = modifier,
-        )
-        return
-    }
+        }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier,
-        contentPadding =
-            androidx.compose.foundation.layout.PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                top = 120.dp,
-                bottom = 22.dp,
-            ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        itemsIndexed(lines) { index, line ->
-            val isLast = index == lines.lastIndex
-            val partial = line.subtitleType == SubtitleType.PARTIAL
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (showOriginal) {
+        if (imeMode) {
+            ManualComposer(
+                draft = draft,
+                onDraftChange = onDraftChange,
+                onSubmit = onSubmitDraft,
+            )
+        }
+    }
+}
+
+/**
+ * 手动输入条：输入法的语音键说一句、或直接打字，回车 / 点发送即并入字幕流。
+ *
+ * 与内置识别互斥（同一麦克风），所以它只出现在「输入方式 = 输入法」时。
+ */
+@Composable
+private fun ManualComposer(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+) {
+    Surface(color = Color(0xFF0B1720)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                modifier = Modifier.weight(1f),
+                placeholder = {
                     Text(
-                        text = if (partial) "${line.sourceText}…" else line.sourceText,
-                        color = if (partial) Ink.copy(alpha = 0.58f) else Ink.copy(alpha = if (isLast) 1f else 0.82f),
-                        fontSize = if (isLast) 21.sp else 18.sp,
-                        lineHeight = if (isLast) 31.sp else 27.sp,
-                        fontWeight = if (isLast) FontWeight.Medium else FontWeight.Normal,
+                        "用豆包 / 微信输入法说话，或直接打字…",
+                        color = InkMuted.copy(alpha = 0.7f),
+                        fontSize = 14.sp,
                     )
-                }
-                // 译文和原文一样时不再重复显示一行：源语言=目标语言（或引擎原样返回）时，
-                // 旧版会在每句下面再印一遍几乎相同的句子，看着像识别重复。
-                val translated = line.translatedText.trim()
-                val duplicateOfSource = translated.isNotEmpty() && translated == line.sourceText.trim()
-                if (showTranslation && translated.isNotEmpty() && !duplicateOfSource) {
-                    if (showOriginal) Spacer(Modifier.height(5.dp))
-                    Text(
-                        text = translated,
-                        color = AccentBlue.copy(alpha = if (partial) 0.55f else 0.92f),
-                        fontSize = if (showOriginal) 15.sp else 18.sp,
-                        lineHeight = if (showOriginal) 22.sp else 27.sp,
-                    )
-                }
-                if (isLast) {
-                    Spacer(Modifier.height(6.dp))
-                    Box(
-                        modifier =
-                            Modifier
-                                .width(34.dp)
-                                .height(2.dp)
-                                .background(Accent.copy(alpha = 0.75f), RoundedCornerShape(2.dp)),
+                },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink, fontSize = 16.sp),
+                minLines = 1,
+                maxLines = 4,
+                shape = RoundedCornerShape(18.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (draft.isNotBlank()) onSubmit() }),
+                colors =
+                    TextFieldDefaults.colors(
+                        focusedContainerColor = NightRaised,
+                        unfocusedContainerColor = NightRaised,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        cursorColor = Accent,
+                    ),
+            )
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                onClick = { if (draft.isNotBlank()) onSubmit() },
+                shape = CircleShape,
+                color = if (draft.isNotBlank()) Accent else NightLine,
+            ) {
+                Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Send,
+                        contentDescription = "记入字幕",
+                        tint = if (draft.isNotBlank()) Night else InkMuted,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }
         }
+    }
+}
+
+/** 两块面板之间的拖拽条：上下拖动改比例，中间一道细线加一个短横握把。 */
+@Composable
+private fun SplitHandle(onDrag: (Float) -> Unit) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .height(18.dp)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures { change, dragAmount ->
+                        change.consume()
+                        onDrag(dragAmount)
+                    }
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, Accent.copy(alpha = 0.55f), Color.Transparent),
+                        ),
+                    ),
+        )
+        Box(
+            modifier =
+                Modifier
+                    .width(46.dp)
+                    .height(3.dp)
+                    .background(NightLine, RoundedCornerShape(3.dp)),
+        )
+    }
+}
+
+/** 全部显示开关都关掉时的极简屏：只有一个录音指示与计时。 */
+@Composable
+private fun MinimalRecordingPane(
+    paused: Boolean,
+    elapsedMs: Long,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 36.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(96.dp)
+                    .background(if (paused) PauseAmber.copy(alpha = 0.10f) else Accent.copy(alpha = 0.10f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (paused) Icons.Filled.Pause else Icons.Filled.GraphicEq,
+                contentDescription = null,
+                tint = if (paused) PauseAmber else Accent,
+                modifier = Modifier.size(42.dp),
+            )
+        }
+        Spacer(Modifier.height(22.dp))
+        Text(
+            text = if (paused) "已暂停" else "录音中",
+            color = if (paused) PauseAmber else Ink,
+            fontSize = 26.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = formatClassDuration(elapsedMs),
+            color = InkMuted,
+            fontSize = 15.sp,
+        )
+        Spacer(Modifier.height(26.dp))
+        Text(
+            text = "点这里打开课堂设置，随时把转写、翻译、答题打开",
+            color = InkMuted.copy(alpha = 0.75f),
+            fontSize = 13.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 24.dp).clickable { onOpenSettings() },
+        )
     }
 }
 

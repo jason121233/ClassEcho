@@ -1399,6 +1399,37 @@ class SubtitleManager
         }
 
         /**
+         * 手动追加一行文字（输入法语音输入、键盘输入）。
+         *
+         * 走的是和 ASR final 完全相同的下游链路：进历史行 → 本地校对 → 翻译 →
+         * 课堂上下文 → 提问判定。手动文字因此不是「旁路备注」，老师提问时照样能被
+         * 检索、被翻译、被算进实时总结。
+         *
+         * 仅可在主线程调用（与 [updateSourceText] 一致）。
+         */
+        fun appendManualLine(text: String) {
+            val clean = text.trim()
+            if (clean.isEmpty()) return
+            // 先把还没收口的草稿落定，避免手输行和半句粘成一行
+            runCatching {
+                if (currentLineText().isNotBlank()) flushPendingDraft(emitTail = true)
+            }
+            updateSourceText(clean, isFinal = true)
+            emitRow(clean)
+            _subtitleState.value =
+                _subtitleState.value.copy(
+                    lines =
+                        buildDisplayLines(
+                            SubtitleLine(
+                                sourceText = "",
+                                translatedText = "",
+                                subtitleType = SubtitleType.FINAL,
+                            ),
+                        ),
+                )
+        }
+
+        /**
          * 组装要渲染的行列表：历史行 + 当前行，最多 [MAX_HISTORY_LINES] 行。
          *
          * 性能：这是 partial 热路径（Vosk 下每帧一次）。旧实现每次都
