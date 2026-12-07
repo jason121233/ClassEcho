@@ -2,6 +2,7 @@ package io.github.ztfang.eye.data.repository
 
 import io.github.ztfang.eye.domain.model.KeyPoint
 import io.github.ztfang.eye.domain.model.LectureSummary
+import io.github.ztfang.eye.domain.model.SummarySanitizer
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -30,7 +31,7 @@ object SummaryCodec {
         return try {
             val obj = JSONObject(raw)
             LectureSummary(
-                title = obj.optString("title", ""),
+                title = SummarySanitizer.cleanTitle(obj.optString("title", "")),
                 outline = obj.optJSONArray("outline").toStringList(),
                 keyPoints =
                     obj.optJSONArray("keyPoints")?.let { arr ->
@@ -38,10 +39,11 @@ object SummaryCodec {
                             when (val item = arr.opt(i)) {
                                 is JSONObject ->
                                     KeyPoint(
-                                        point = item.optString("point", ""),
-                                        timestamp = item.optString("timestamp", ""),
+                                        point = SummarySanitizer.cleanItem(item.optString("point", "")).orEmpty(),
+                                        timestamp = item.optString("timestamp", "").trim(),
                                     ).takeIf { it.point.isNotBlank() }
-                                is String -> KeyPoint(item).takeIf { item.isNotBlank() }
+                                is String ->
+                                    SummarySanitizer.cleanItem(item)?.let { KeyPoint(it) }
                                 else -> null
                             }
                         }
@@ -58,8 +60,14 @@ object SummaryCodec {
 
     private fun JSONArray?.toStringList(): List<String> =
         this?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                arr.optString(i, "").takeIf { it.isNotBlank() }
-            }
+            SummarySanitizer.cleanList(
+                (0 until arr.length()).mapNotNull { i ->
+                    when (val item = arr.opt(i)) {
+                        is String -> SummarySanitizer.unescape(item)
+                        is JSONObject -> item.optString("point", "")
+                        else -> null
+                    }
+                },
+            )
         } ?: emptyList()
 }

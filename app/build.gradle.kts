@@ -51,8 +51,8 @@ android {
         // 不再用 tools:overrideLibrary 强绕。API 24–27 属于从未验证区间，直接排除。
         minSdk = 28
         targetSdk = 36
-        versionCode = 24
-        versionName = "1.8.0"
+        versionCode = 25
+        versionName = "1.8.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 反馈邮件收件人：只写在本地 feedback.properties（已 gitignore），不进仓库。
         // 缺省为空时，反馈按钮回退到旧的问卷星链接，不会出现“收件人为空”的邮件草稿。

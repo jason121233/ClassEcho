@@ -236,11 +236,14 @@
     <!-- Share -->
     <string name="share_title">Share with friends</string>
     <string name="share_intro">Try %1$s —</string>
-    <string name="share_desc">Real-time translation subtitles with multilingual speech recognition for effortless cross-language communication.</string>
+    <string name="share_desc">Real-time captions, in-class answers, photo Q&amp;A, post-class summaries.</string>
     <string name="share_github">GitHub download</string>
-    <string name="share_lanzou">Lanzou download</string>
-    <string name="share_link">Link: </string>
-    <string name="share_password">Password: </string>
+
+    <!-- Floating subtitle foreground notification -->
+    <string name="floating_subtitle_channel_name">ClassEcho · Floating subtitles</string>
+    <string name="floating_subtitle_channel_desc">Shown while floating subtitles are running</string>
+    <string name="floating_subtitle_notification_title">ClassEcho · Floating subtitles running</string>
+    <string name="floating_subtitle_notification_text">Tap to return to the app</string>
 
     <!-- Tips / Toast -->
     <string name="tip_mic_permission_required">Microphone permission required</string>
@@ -307,7 +310,7 @@
     <string name="update_no_notes">No release notes available</string>
     <string name="update_already_latest">You\'re already on the latest version</string>
     <string name="update_check_failed">Update check failed. Please check your network.</string>
-    <string name="update_notification_title">EyeOpener Update</string>
+    <string name="update_notification_title">ClassEcho update</string>
     <string name="update_notification_desc">Downloading new version...</string>
     <string name="update_downloading">Downloading %1$d%%</string>
     <string name="update_tap_install">Tap to install</string>

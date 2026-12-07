@@ -27,6 +27,8 @@ class LocalSummaryEngine
         private val localAiRepository: LocalAiRepository,
         private val runtime: LocalLlmRuntime,
     ) : SummaryEngine {
+        override val isLocal: Boolean = true
+
         override fun isReady(): Boolean = runtime.isSupported
 
         override suspend fun complete(
@@ -48,6 +50,10 @@ class LocalSummaryEngine
                             // 本地只有 3072 context：分块 1400 字、Reduce 一次合并 2 个
                             // partial，配 800 token 输出，输入+输出仍留有余量。
                             maxTokens = LOCAL_MAX_TOKENS,
+                            // 总结比答题更怕“复读”：温度压低、重复惩罚抬高，
+                            // 1.5B 在 0.35/1.08 下会连续输出“他不仅通过了考试，还……”。
+                            temperature = 0.2f,
+                            repeatPenalty = 1.18f,
                         ).getOrThrow()
                         .trim()
                 if (text.isBlank()) {

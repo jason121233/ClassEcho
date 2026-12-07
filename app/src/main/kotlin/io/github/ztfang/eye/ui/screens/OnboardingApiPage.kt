@@ -10,12 +10,18 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -147,7 +153,7 @@ fun OnboardingApiPage(
 
     fun save() {
         if (apiKey.isBlank()) {
-            error = "请填写 API Key；暂时不想填可以点下方「稍后设置」。"
+            error = "请填写 API Key，或点「稍后设置」。"
             return
         }
         if (baseUrl.isBlank() || model.isBlank()) {
@@ -192,18 +198,22 @@ fun OnboardingApiPage(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .imePadding()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top),
+                )
+                .navigationBarsPadding()
                 .padding(horizontal = Dimens.ScreenPaddingH)
-                .padding(top = 40.dp, bottom = 32.dp),
+                .padding(top = 20.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
-            text = "连接你的 AI",
-            style = MaterialTheme.typography.headlineLarge,
+            text = "配置 AI",
+            style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,
         )
         Text(
-            text = "填一次 Key，选好模型。翻译、课堂答题、课程总结共用这一套配置。",
+            text = "翻译、答题、总结，共用一个 Key。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -239,9 +249,9 @@ fun OnboardingApiPage(
                         // 否则精简版用户点进本地模式会找不到所说的那个模型。
                         val bundledModel = LocalLlmModel.entries.filter { it.bundled }.maxByOrNull { it.sizeBytes }
                         if (bundledModel != null) {
-                            "${bundledModel.shortName} 已内置在安装包，不填 API Key 也能课堂答题；不联网、不产生费用。其余模型可在「设置 → 本地模型」里下载。"
+                            "${bundledModel.shortName} 已内置，不填 Key 也能答题；不联网，不产生费用。"
                         } else {
-                            "可在「设置 → 本地模型」里下载 0.5B / 1.5B 后离线使用，不联网、不产生费用。"
+                            "在「设置 → 本地模型」下载后离线使用，不联网、不产生费用。"
                         }
                     } else {
                         "本地模型需要 arm64 设备（Android 9 及以上）；请继续使用云端 API。"
@@ -276,7 +286,7 @@ fun OnboardingApiPage(
                     Text(
                         prefetch.error
                             ?: if (prefetch.finished) {
-                                "FireRed 高精度语音识别已可用，1.5B 已设为默认答题模型"
+                                "FireRed 和 1.5B 已就绪，并设为默认。"
                             } else {
                                 prefetch.message
                             },
@@ -373,17 +383,17 @@ fun OnboardingApiPage(
             )
         }
 
-        Text("这个 Key 共用于", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        ShareRow("实时翻译字幕", "课堂里把外语翻成目标语言", useTranslation) { useTranslation = it }
-        ShareRow("实时课堂答题", "识别老师提问并生成答案", useQa) { useQa = it }
-        ShareRow("课程总结", "下课后生成结构化笔记", useSummary) { useSummary = it }
+        Text("这个 Key 用于", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        ShareRow("实时翻译字幕", "课堂字幕翻译", useTranslation) { useTranslation = it }
+        ShareRow("实时课堂答题", "识别提问并作答", useQa) { useQa = it }
+        ShareRow("课程总结", "课后生成笔记", useSummary) { useSummary = it }
         ShareRow(
             label = "云端语音识别（可选）",
             desc =
                 if (cloudProvider != null) {
-                    "同一 Key 也用于课后精修；模型单独选"
+                    "同一 Key 用于课后精修"
                 } else {
-                    "${provider.displayName} 不提供语音识别，稍后可在设置里单独配置"
+                    "该服务商不支持语音识别"
                 },
             checked = useCloudAsr,
             enabled = cloudProvider != null,
@@ -449,8 +459,7 @@ fun OnboardingApiPage(
                 Text(
                     "· 高精度语音识别 FireRed：约 740MB\n" +
                         "· 1.5B 本地答题模型：约 1.1GB\n\n" +
-                        "合计约 1.8GB，从现在起在后台静默下载。装好后 FireRed 成为默认语音识别、1.5B 成为默认答题模型。" +
-                        "也可以点「稍后」，之后在「设置 → 本地模型」里单独下载。",
+                        "合计约 1.8GB，后台下载；装好自动设为默认。",
                 )
             },
             confirmButton = {

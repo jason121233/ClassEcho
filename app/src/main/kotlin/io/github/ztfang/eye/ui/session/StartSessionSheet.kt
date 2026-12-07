@@ -149,7 +149,6 @@ private fun SessionConfigForm(
         )
     }
     var course by remember { mutableStateOf(defaultCourseName) }
-    var advanced by remember { mutableStateOf(false) }
 
     // 表单内容可滚动，底部「取消 / 创建并开始」固定在屏幕底部：
     // 旧实现把按钮放在滚动流末尾，选项一多就要滑到底才能开始，还留出一大片空白。
@@ -169,7 +168,7 @@ private fun SessionConfigForm(
         if (showTitle) {
             Text("开始一节课", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
-                "选一个模式就能开始；要更细的控制再展开「更多设置」。下节课会沿用本次配置。",
+                "填个课程名就能开始，其他设置进课堂再改。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -201,15 +200,15 @@ private fun SessionConfigForm(
             }
             Text(
                 if (fireRedReady) {
-                    "高精度档：仅中文课生效，句末约 1–3 秒定稿；占用约 740MB。进课堂后还能随时开关翻译、答题和分屏。"
+                    "仅中文课；句末 1–3 秒定稿，约 740MB。"
                 } else {
-                    "FireRed 未下载，需先到「设置 → 本地模型 → 语音识别」下载（约 740MB）。"
+                    "需先在「设置 → 本地模型」下载，约 740MB。"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (!config.hasAnyProcessing) {
-                Text("至少开启一项处理，否则这节课没有任何产物", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text("至少开启一项功能。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
 
             Spacer(Modifier.height(8.dp))
@@ -385,10 +384,10 @@ fun EndSessionSheet(
             Text("结束这节课", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text("已记录 ${formatDuration(durationMs)}", style = MaterialTheme.typography.bodyMedium)
 
-            SwitchRow("云端精修", if (hasAudio) "上传录音重新识别，约 ¥${"%.2f".format(durationMs / 60000.0 * 0.006 * 7.2)} / 按实际计费" else "没有录音，无法精修", cloud) {
+            SwitchRow("云端精修", if (hasAudio) "上传录音重新识别，按实际用量计费" else "没有录音，无法精修", cloud) {
                 if (hasAudio) cloud = it
             }
-            SwitchRow("生成课程总结", "用大模型整理大纲、公式、作业", summary) { summary = it }
+            SwitchRow("生成课程总结", "整理大纲、公式、作业", summary) { summary = it }
             if (summary) {
                 Text("总结方式", style = MaterialTheme.typography.labelLarge)
                 FlowRow(
@@ -409,28 +408,21 @@ fun EndSessionSheet(
                 }
                 Text(
                     when (summaryBackend) {
-                        null -> "请选择本地或云端；不选不会生成总结。"
-                        SummaryBackend.LOCAL -> "在手机上离线生成，不上传转写稿；长课会明显慢于云端，首次使用会加载约 1.1GB 模型。"
-                        SummaryBackend.CLOUD -> "调用已配置的云端大模型，速度快；按 token 计费，需要 API Key。"
+                        null -> "请选择生成方式。"
+                        SummaryBackend.LOCAL -> "本地生成，不上传转写稿；长课会慢一些。"
+                        SummaryBackend.CLOUD -> "云端生成，按 token 计费。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            SwitchRow("导出 Markdown", "保存到应用导出目录，可分享", export) { export = it }
-            SwitchRow("删除录音", "只保留文字，节省空间", if (hasAudio) deleteAudio else false) {
+            SwitchRow("导出 Markdown", "保存到导出目录", export) { export = it }
+            SwitchRow("删除录音", "只保留文字", if (hasAudio) deleteAudio else false) {
                 if (hasAudio) deleteAudio = it
             }
 
             Text(
-                when {
-                    !summary -> "云端精修会消耗 API 额度；所有上传都由你在这里手动勾选。"
-                    summaryBackend == SummaryBackend.LOCAL ->
-                        "云端精修会消耗 API 额度；本地总结不上传、不计费。所有上传都由你在这里手动勾选。"
-                    summaryBackend == SummaryBackend.CLOUD ->
-                        "云端精修与云端总结会消耗 API 额度；所有上传都由你在这里手动勾选。"
-                    else -> "已勾选生成总结，请先选择本地或云端。"
-                },
+                "只有勾选的项目会上传或计费。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

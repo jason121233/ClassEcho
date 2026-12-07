@@ -33,7 +33,7 @@ class AssistantViewModel
             MutableStateFlow<List<AssistantMessage>>(
                 listOf(
                     AssistantMessage(
-                        text = "我可以帮你做实时语音翻译、聊天对话、智能问答。你想做什么呢？",
+                        text = "有问题直接问，也可以按住麦克风说话。",
                         isFromUser = false,
                         timestamp = "",
                     ),

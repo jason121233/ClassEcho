@@ -110,6 +110,9 @@ fun SessionDetailScreen(
                 session?.courseName ?: "课堂详情",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
         progress?.let {
@@ -266,13 +269,13 @@ fun SessionDetailScreen(
                     val localCaption =
                         when (readiness) {
                             ClassroomSessionManager.LocalModelReadiness.READY ->
-                                "内置 ${localModel.effectiveModel.shortName} 已就绪 · 离线、不上传、不计费；长课较慢"
+                                "本地 ${localModel.effectiveModel.shortName} · 离线运行，不上传、不计费；长课会慢一些。"
                             ClassroomSessionManager.LocalModelReadiness.PREPARING ->
-                                "正在从安装包释放内置 ${localModel.effectiveModel.shortName}（${(localModel.progress * 100).toInt()}%）· 释放完自动开始总结"
+                                "正在准备本地模型（${(localModel.progress * 100).toInt()}%），完成后自动开始。"
                             ClassroomSessionManager.LocalModelReadiness.NEEDS_PREPARE ->
-                                "首次使用会先从安装包释放内置 ${localModel.effectiveModel.shortName}（约 ${localModel.effectiveModel.sizeMb}MB，数十秒）· 离线、不计费"
+                                "首次使用需准备本地模型（约 ${localModel.effectiveModel.sizeMb}MB）。"
                             ClassroomSessionManager.LocalModelReadiness.UNAVAILABLE ->
-                                "当前设备没有可用的本地模型，请改用云端"
+                                "当前设备没有可用的本地模型，请用云端。"
                         }
                     OutlinedButton(
                         onClick = {
@@ -370,7 +373,7 @@ private fun SummaryView(
     session: LectureSession,
 ) {
     if (summary.isEmpty()) {
-        Text("还没有总结。点上方「生成总结」，可选本地模型或云端模型。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("还没有总结。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
     if (summary.title.isNotBlank()) {
@@ -383,7 +386,7 @@ private fun SummaryView(
     SummarySection("公式", summary.formulas, asMath = true)
     SummarySection("作业 / 考试范围", summary.assignments)
     SummarySection("老师提问", summary.questionsAsked)
-    SummarySection("未确认内容", summary.unclear)
+    SummarySection("未确认内容", summary.unclear, titleOverride = if (summary.title.contains("原文摘录")) "说明" else null)
     Text(
         "由 ${if (session.refinedText != null) "精修稿" else "实时稿"} 生成，建议对照原文核对公式与数字。",
         style = MaterialTheme.typography.bodySmall,
@@ -396,10 +399,11 @@ private fun SummarySection(
     title: String,
     items: List<String>,
     asMath: Boolean = false,
+    titleOverride: String? = null,
 ) {
     if (items.isEmpty()) return
     Spacer(Modifier.height(10.dp))
-    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+    Text(titleOverride ?: title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
     items.forEach { item ->
         if (asMath) {
             // 公式条目通常整条就是 LaTeX（没有 $ 定界符），直接按块排版。

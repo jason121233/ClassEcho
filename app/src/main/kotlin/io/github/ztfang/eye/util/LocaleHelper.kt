@@ -59,6 +59,7 @@ object LocaleHelper {
      */
     fun updateAppLocale(languageCode: String) {
         val locale = getLocale(languageCode)
+        Locale.setDefault(locale)
         AppCompatDelegate.setApplicationLocales(
             androidx.core.os.LocaleListCompat
                 .create(locale),

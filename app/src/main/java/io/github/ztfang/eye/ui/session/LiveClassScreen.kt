@@ -1,14 +1,22 @@
 package io.github.ztfang.eye.ui.session
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.Send
@@ -21,9 +29,16 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -152,6 +167,15 @@ fun LiveClassScreen(
     var manualDraft by remember { mutableStateOf("") }
     // 转写块在上下分屏里占的权重，拖动分隔条改它；重进页面保持上次比例。
     var transcriptWeight by rememberSaveable { mutableFloatStateOf(3f) }
+    // 三块面板的顺序：长按中心 1 秒提起、拖到任意位置松手；记住为以后课堂的默认顺序。
+    val paneOrderPrefs =
+        remember {
+            context.getSharedPreferences(PANE_ORDER_PREFS, android.content.Context.MODE_PRIVATE)
+        }
+    var fullPaneOrder by remember { mutableStateOf(loadPaneOrder(paneOrderPrefs)) }
+    var draggingPane by remember { mutableStateOf<String?>(null) }
+    var paneDragDy by remember { mutableFloatStateOf(0f) }
+    var panePreviewOrder by remember { mutableStateOf<List<String>?>(null) }
     var summaryChoice by remember { mutableStateOf<SummaryBackend?>(null) }
     // 结束默认导出一份 md（含课堂实时总结）；不想留文件可以在这里关掉
     var exportMd by remember { mutableStateOf(true) }
@@ -305,9 +329,11 @@ fun LiveClassScreen(
             Modifier
                 .fillMaxSize()
                 .background(Night)
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                ),
     ) {
-        Column(modifier = Modifier.fillMaxSize().imePadding()) {
+        Column(modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding().padding(bottom = 12.dp)) {
             LiveHeader(
                 courseName = courseName,
                 elapsedMs = elapsed,
@@ -342,13 +368,11 @@ fun LiveClassScreen(
             val showTranscript = config.showTranscript
             val showAnswer = config.showAnswer
             val showSummary = config.showSummary
-            // 转写 / 答题 / 总结三块的位置与高度都可调：拖分隔条改高度，点分隔条上的 ⇅ 互换相邻两块。
-            var paneOrderText by rememberSaveable { mutableStateOf("transcript,answer,summary") }
+            // 转写 / 答题 / 总结三块的高度可调：拖分隔条改比例。
             var answerWeight by rememberSaveable { mutableFloatStateOf(1f) }
             var summaryWeight by rememberSaveable { mutableFloatStateOf(1f) }
-            val paneOrder = paneOrderText.split(",").filter { it.isNotBlank() }
             val visiblePanes =
-                paneOrder.filter { key ->
+                fullPaneOrder.filter { key ->
                     when (key) {
                         "transcript" -> showTranscript
                         "answer" -> showAnswer
@@ -366,6 +390,8 @@ fun LiveClassScreen(
             } else {
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     val totalPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                    val density = LocalDensity.current
+                    val handlePx = with(density) { 22.dp.toPx() }
                     val weightOf: (String) -> Float = { key ->
                         when (key) {
                             "transcript" -> transcriptWeight
@@ -381,22 +407,142 @@ fun LiveClassScreen(
                         }
                     }
                     val totalWeight = visiblePanes.sumOf { weightOf(it).toDouble() }.toFloat().coerceAtLeast(1f)
+                    val availablePx =
+                        (totalPx - handlePx * (visiblePanes.size - 1).coerceAtLeast(0)).coerceAtLeast(1f)
+                    fun paneHeight(key: String): Float = availablePx * weightOf(key) / totalWeight
+                    fun baseTop(key: String): Float {
+                        var top = 0f
+                        for (pane in visiblePanes) {
+                            if (pane == key) return top
+                            top += paneHeight(pane) + handlePx
+                        }
+                        return top
+                    }
+                    fun previewTop(
+                        order: List<String>,
+                        index: Int,
+                    ): Float {
+                        var top = 0f
+                        for (i in 0 until index.coerceAtMost(order.size)) {
+                            top += paneHeight(order[i]) + handlePx
+                        }
+                        return top
+                    }
                     Column(modifier = Modifier.fillMaxSize()) {
                         visiblePanes.forEachIndexed { index, key ->
+                            val isDragging = draggingPane == key
+                            val preview = panePreviewOrder ?: visiblePanes
+                            val targetShift =
+                                when {
+                                    draggingPane == null -> 0f
+                                    isDragging -> paneDragDy
+                                    else -> previewTop(preview, preview.indexOf(key)) - baseTop(key)
+                                }
+                            val animatedShift by
+                                animateFloatAsState(
+                                    targetValue = targetShift,
+                                    animationSpec =
+                                        spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                    label = "pane-shift-$key",
+                                )
+                            val shift =
+                                when {
+                                    isDragging -> paneDragDy
+                                    draggingPane != null -> animatedShift
+                                    // 松手落位时新布局已经等于预览位置，这里必须立刻归零，
+                                    // 否则会先叠加上旧位移再弹回去，出现一次跳动。
+                                    else -> 0f
+                                }
+                            val scale by
+                                animateFloatAsState(
+                                    targetValue = if (isDragging) 1.02f else 1f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                                    label = "pane-scale-$key",
+                                )
+                            val startReorder: (String) -> Unit = { started ->
+                                draggingPane = started
+                                paneDragDy = 0f
+                                panePreviewOrder = visiblePanes
+                            }
+                            val dragReorder: (Float) -> Unit = { dy ->
+                                val dragged = draggingPane
+                                if (dragged != null) {
+                                    paneDragDy += dy
+                                    val center =
+                                        baseTop(dragged) + paneHeight(dragged) / 2f + paneDragDy
+                                    val others = visiblePanes.filterNot { it == dragged }
+                                    var insertAt = others.size
+                                    for (i in others.indices) {
+                                        val mid = baseTop(others[i]) + paneHeight(others[i]) / 2f
+                                        if (center < mid) {
+                                            insertAt = i
+                                            break
+                                        }
+                                    }
+                                    val next = others.toMutableList().apply { add(insertAt, dragged) }
+                                    if (next != panePreviewOrder) panePreviewOrder = next
+                                }
+                            }
+                            val endReorder: () -> Unit = {
+                                val dragged = draggingPane
+                                val nextPreview = panePreviewOrder
+                                if (dragged != null &&
+                                    nextPreview != null &&
+                                    nextPreview != visiblePanes
+                                ) {
+                                    // 只重排当前可见的面板；被设置隐藏的面板保持原槽位，
+                                    // 这样 2 块和 3 块布局都用同一套逻辑。
+                                    val slots =
+                                        fullPaneOrder.indices.filter { fullPaneOrder[it] in nextPreview }
+                                    val nextFull = fullPaneOrder.toMutableList()
+                                    slots.forEachIndexed { slotIndex, slot ->
+                                        nextFull[slot] = nextPreview[slotIndex]
+                                    }
+                                    fullPaneOrder = nextFull
+                                    savePaneOrder(paneOrderPrefs, nextFull)
+                                }
+                                draggingPane = null
+                                paneDragDy = 0f
+                                panePreviewOrder = null
+                            }
                             Box(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
                                         .weight(weightOf(key))
+                                        .zIndex(if (isDragging) 2f else 0f)
+                                        // 手势放在 graphicsLayer 外层：面板跟手位移时，
+                                        // 手指的本地坐标不会被一起搬走，拖拽不会打滑。
                                         .then(
-                                            if (key == "transcript") {
-                                                Modifier.background(
-                                                    Brush.verticalGradient(
-                                                        listOf(Color(0xFF101722), Night, Night),
-                                                    ),
+                                            if (visiblePanes.size >= 2) {
+                                                Modifier.paneReorderGesture(
+                                                    paneKey = key,
+                                                    onStart = startReorder,
+                                                    onDrag = dragReorder,
+                                                    onEnd = endReorder,
                                                 )
                                             } else {
                                                 Modifier
+                                            },
+                                        )
+                                        .graphicsLayer {
+                                            translationY = shift
+                                            scaleX = scale
+                                            scaleY = scale
+                                            shadowElevation = if (isDragging) 24.dp.toPx() else 0f
+                                            shape = RoundedCornerShape(12.dp)
+                                            clip = false
+                                        }
+                                        .background(
+                                            if (key == "transcript") {
+                                                Brush.verticalGradient(
+                                                    listOf(Color(0xFF101722), Night, Night),
+                                                )
+                                            } else {
+                                                Brush.verticalGradient(listOf(Night, Night))
                                             },
                                         ),
                             ) {
@@ -437,40 +583,59 @@ fun LiveClassScreen(
                                             onAutoAnswerChange = session::setAutoAnswer,
                                             onAnswerNow = session::answerLatestQuestion,
                                             compact = answerIdle,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier.fillMaxSize(),
                                         )
                                     }
                                     else ->
                                         SummaryPane(
                                             blocks = liveSummary,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier.fillMaxSize(),
                                         )
                                 }
                             }
                             if (index < visiblePanes.lastIndex) {
                                 val next = visiblePanes[index + 1]
-                                SplitHandle(
-                                    onDrag = { dy ->
-                                        val delta = dy / totalPx * totalWeight
-                                        val cur = weightOf(key)
-                                        val nxt = weightOf(next)
-                                        val lower = 0.8f
-                                        val newCur = (cur - delta).coerceIn(lower, (cur + nxt - lower).coerceAtLeast(lower))
-                                        setWeight(key, newCur)
-                                        setWeight(next, (cur + nxt - newCur).coerceAtLeast(lower))
-                                    },
-                                    onSwap = {
-                                        val list = paneOrder.toMutableList()
-                                        val i = list.indexOf(key)
-                                        val j = list.indexOf(next)
-                                        if (i >= 0 && j >= 0) {
-                                            list[i] = next
-                                            list[j] = key
-                                            paneOrderText = list.joinToString(",")
-                                        }
-                                    },
-                                )
+                                if (draggingPane == null) {
+                                    SplitHandle(
+                                        onDrag = { dy ->
+                                            val delta = dy / totalPx * totalWeight
+                                            val cur = weightOf(key)
+                                            val nxt = weightOf(next)
+                                            val lower = 0.8f
+                                            // 拖拽方向必须跟手：向下拖时上方面板变高、分隔条向下走。
+                                            // 旧实现写成 cur - delta，手指向上时分隔条反而向下。
+                                            val newCur =
+                                                (cur + delta).coerceIn(
+                                                    lower,
+                                                    (cur + nxt - lower).coerceAtLeast(lower),
+                                                )
+                                            setWeight(key, newCur)
+                                            setWeight(next, (cur + nxt - newCur).coerceAtLeast(lower))
+                                        },
+                                    )
+                                } else {
+                                    // 换位时保留分隔条占位，避免面板高度在拖动中跳变。
+                                    Spacer(Modifier.height(22.dp))
+                                }
                             }
+                        }
+                    }
+                    if (draggingPane != null) {
+                        Surface(
+                            color = NightRaised.copy(alpha = 0.96f),
+                            shape = RoundedCornerShape(50),
+                            modifier =
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 10.dp)
+                                    .zIndex(3f),
+                        ) {
+                            Text(
+                                "拖到目标位置",
+                                color = Accent,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
                         }
                     }
                 }
@@ -497,17 +662,17 @@ fun LiveClassScreen(
             title = { Text("结束这个课堂？", fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("已录 ${formatClock(elapsed)}，${lines.size} 句字幕。结束后会停止录音与识别并保存文字；总结用哪种方式，由你现在选择：")
+                    Text("已录 ${formatClock(elapsed)}，${lines.size} 句字幕。")
                     val localLine =
                         when (localModel.readiness) {
                             LocalModelReadiness.READY ->
-                                "离线运行，不上传、不计费；内置 ${localModel.effectiveModel.shortName} 已就绪。"
+                                "离线运行，不上传、不计费。"
                             LocalModelReadiness.PREPARING ->
-                                "离线运行，不上传、不计费；正在释放内置 ${localModel.effectiveModel.shortName}（${(localModel.progress * 100).toInt()}%），结束后会等它就绪再总结。"
+                                "本地模型准备中（${(localModel.progress * 100).toInt()}%），结束后会等它就绪。"
                             LocalModelReadiness.NEEDS_PREPARE ->
-                                "离线运行，不上传、不计费；首次使用会先从安装包释放内置 ${localModel.effectiveModel.shortName}（约 ${localModel.effectiveModel.sizeMb}MB，数十秒）。"
+                                "首次使用需准备本地模型（约 ${localModel.effectiveModel.sizeMb}MB）。"
                             LocalModelReadiness.UNAVAILABLE ->
-                                "当前设备没有可用的本地模型，请改用云端总结。"
+                                "当前设备没有可用的本地模型，请用云端总结。"
                         }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SummaryChoiceChip(
@@ -536,9 +701,9 @@ fun LiveClassScreen(
                     }
                     Text(
                         when (summaryChoice) {
-                            null -> "只保存文字，不生成总结，不产生 API 费用。"
+                            null -> "只保存文字，不生成总结。"
                             SummaryBackend.LOCAL -> localLine
-                            SummaryBackend.CLOUD -> "调用已配置的云端大模型，速度快；按 token 计费，需要 API Key。"
+                            SummaryBackend.CLOUD -> "云端生成，按 token 计费。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = InkMuted,
@@ -550,7 +715,7 @@ fun LiveClassScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("导出 Markdown", color = Ink, fontSize = 14.sp)
                             Text(
-                                "转写全文 + 问答 + 实时总结，存到 应用文件/Exports",
+                                "转写、问答、总结一起保存",
                                 color = InkMuted,
                                 fontSize = 11.sp,
                             )
@@ -624,9 +789,21 @@ fun LiveClassScreen(
                     value = askDraft,
                     onValueChange = { askDraft = it },
                     placeholder = { Text("比如：刚才那个公式是怎么推出来的？", color = InkMuted, fontSize = 13.sp) },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink, fontSize = 16.sp),
+                    minLines = 5,
+                    maxLines = 8,
+                    shape = RoundedCornerShape(14.dp),
+                    colors =
+                        TextFieldDefaults.colors(
+                            focusedTextColor = Ink,
+                            unfocusedTextColor = Ink,
+                            focusedContainerColor = Night,
+                            unfocusedContainerColor = Night,
+                            focusedIndicatorColor = Accent,
+                            unfocusedIndicatorColor = NightLine,
+                            cursorColor = Accent,
+                        ),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 170.dp),
                 )
             },
             confirmButton = {
@@ -961,7 +1138,7 @@ private fun LiveHeader(
                 .background(Night),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             HeaderButton(
@@ -972,7 +1149,7 @@ private fun LiveHeader(
                 enabled = !finishing,
                 onClick = onEnd,
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -998,74 +1175,12 @@ private fun LiveHeader(
                         text = if (paused) "已暂停 · ${formatClassDuration(elapsedMs)}" else "记录中 · ${formatClassDuration(elapsedMs)}",
                         color = if (paused) PauseAmber else InkMuted,
                         fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                onClick = onAsk,
-                enabled = !finishing,
-                shape = RoundedCornerShape(50),
-                color = Color(0xFF17222B),
-            ) {
-                Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                    if (askBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Accent,
-                        )
-                    } else {
-                        Icon(
-                            Icons.Filled.Edit,
-                            contentDescription = "文字提问",
-                            tint = InkMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                onClick = onCamera,
-                enabled = !finishing,
-                shape = RoundedCornerShape(50),
-                color = Color(0xFF17222B),
-            ) {
-                Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                    if (cameraBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Accent,
-                        )
-                    } else {
-                        Icon(
-                            Icons.Filled.PhotoCamera,
-                            contentDescription = "拍照搜题",
-                            tint = InkMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                onClick = onSettings,
-                enabled = !finishing,
-                shape = RoundedCornerShape(50),
-                color = Color(0xFF17222B),
-            ) {
-                Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Filled.Settings,
-                        contentDescription = "课堂设置",
-                        tint = InkMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             HeaderButton(
                 text = if (paused) "继续" else "暂停",
                 icon = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
@@ -1073,6 +1188,37 @@ private fun LiveHeader(
                 background = if (paused) PauseAmber else Color(0xFF2A2418),
                 enabled = !finishing,
                 onClick = onTogglePause,
+            )
+        }
+        // 三个入口单独一行：旧版把它们和「结束/暂停」塞进同一行，411dp 宽的真机上
+        // 中间标题被挤到 0 宽，“记录中 · 00:06” 被折成每行一个字（v1.8.0 实测）。
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QuickAction(
+                text = "文字提问",
+                icon = Icons.Filled.Edit,
+                busy = askBusy,
+                enabled = !finishing,
+                onClick = onAsk,
+                modifier = Modifier.weight(1f),
+            )
+            QuickAction(
+                text = "拍照搜题",
+                icon = Icons.Filled.PhotoCamera,
+                busy = cameraBusy,
+                enabled = !finishing,
+                onClick = onCamera,
+                modifier = Modifier.weight(1f),
+            )
+            QuickAction(
+                text = "课堂设置",
+                icon = Icons.Filled.Settings,
+                busy = false,
+                enabled = !finishing,
+                onClick = onSettings,
+                modifier = Modifier.weight(1f),
             )
         }
         Box(
@@ -1101,12 +1247,54 @@ private fun HeaderButton(
         color = background,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, contentDescription = text, tint = tint, modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(6.dp))
             Text(text, color = tint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+/** 课堂头部的次级入口：三等分一行，图标 + 文字，避免把标题栏挤爆。 */
+@Composable
+private fun QuickAction(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    busy: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF17222B),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.height(36.dp).fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = Accent,
+                )
+            } else {
+                Icon(
+                    icon,
+                    contentDescription = text,
+                    tint = InkMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(text, color = InkMuted, fontSize = 12.sp, maxLines = 1)
         }
     }
 }
@@ -1133,13 +1321,13 @@ private fun TranscriptPane(
                 !transcribe -> EmptyPane(
                     icon = Icons.Filled.GraphicEq,
                     title = "本课只录音，不转写",
-                    subtitle = "需要实时文字时，新建课程时打开「实时转录」。",
+                    subtitle = "需要文字时，新建课程时打开「实时转录」。",
                     modifier = Modifier.fillMaxSize(),
                 )
                 !showOriginal && !showTranslation -> EmptyPane(
                     icon = Icons.Filled.VisibilityOff,
                     title = "字幕已隐藏",
-                    subtitle = "按这节课的设置，原文与译文都不显示；录音、转录和保存仍在正常进行。",
+                    subtitle = "原文和译文都不显示，录音和保存照常进行。",
                     modifier = Modifier.fillMaxSize(),
                 )
                 lines.isEmpty() -> {
@@ -1147,15 +1335,15 @@ private fun TranscriptPane(
                         when {
                             paused -> "课堂已暂停"
                             !runtimeError.isNullOrBlank() -> "暂时无法转写"
-                            imeMode -> "用你习惯的输入法说话"
+                            imeMode -> "用输入法说话"
                             else -> "正在聆听课堂…"
                         }
                     val subtitle =
                         when {
-                            paused -> "点头顶的「继续」，录音和识别会一起恢复。"
+                            paused -> "点「继续」恢复录音和识别。"
                             !runtimeError.isNullOrBlank() -> runtimeError
-                            imeMode -> "点下面的输入框，用豆包 / 微信输入法的语音键说一句，识别结果会直接进字幕，再走翻译和答题。"
-                            else -> "老师开始说话后，文字会实时出现在这里。"
+                            imeMode -> "用输入法的语音键说一句，结果会直接进字幕。"
+                            else -> "开始讲话后，文字会出现在这里。"
                         }
                     EmptyPane(
                         icon = if (imeMode) Icons.Filled.QuestionAnswer else Icons.Filled.GraphicEq,
@@ -1289,10 +1477,33 @@ private fun ManualComposer(
     }
 }
 
+/**
+ * 实时总结块原本是 `- xxx` 的 Markdown 列表，直接扔进 Text 会带着连字符，
+ * 段落一多看起来像乱码。这里把列表项换成圆点，并压掉多余空行。
+ */
+private fun formatLiveSummaryBlock(block: String): String =
+    block
+        .lines()
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .joinToString("\n") { line ->
+            val body =
+                when {
+                    line.startsWith("- ") -> line.removePrefix("- ").trim()
+                    line.startsWith("* ") -> line.removePrefix("* ").trim()
+                    line.startsWith("• ") || line.startsWith("· ") -> line.drop(2).trim()
+                    else -> line
+                }
+            val clean = body.replace("**", "").trim()
+            if (clean.isEmpty()) "" else "• $clean"
+        }
+        .lines()
+        .filter { it.isNotBlank() }
+        .joinToString("\n")
+
 /** 实时总结面板：每段是 Markdown 大纲，随时间往下长，自动滚到底。 */
 @Composable
-private fun SummaryPane(
-    blocks: List<String>,
+private fun SummaryPane(    blocks: List<String>,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -1324,7 +1535,7 @@ private fun SummaryPane(
         if (blocks.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
-                    "开讲后每 2 分钟（或满 500 字）在这里追加一段大纲，课后可直接导出 md",
+                    "每 2 分钟生成一段大纲，课后可导出。",
                     color = InkMuted.copy(alpha = 0.7f),
                     fontSize = 13.sp,
                     lineHeight = 20.sp,
@@ -1341,7 +1552,7 @@ private fun SummaryPane(
             ) {
                 itemsIndexed(blocks) { _, block ->
                     Text(
-                        text = block,
+                        text = formatLiveSummaryBlock(block),
                         color = Ink.copy(alpha = 0.9f),
                         fontSize = 14.sp,
                         lineHeight = 22.sp,
@@ -1352,17 +1563,83 @@ private fun SummaryPane(
     }
 }
 
-/** 两块面板之间的拖拽条：上下拖动改比例，点右侧 ⇅ 互换这两块的位置。 */
-@Composable
-private fun SplitHandle(
+/**
+ * 面板中心的长按换位手势：按住 1 秒（期间手指不能移动）后直接提起，
+ * 继续拖动跟手，松手时由外层按预览顺序落位。手势挂在整个面板的外层，
+ * 长按前不消费事件，所以面板里的转写/答案照常可以滚动、按钮照常能点。
+ */
+private fun Modifier.paneReorderGesture(
+    paneKey: String,
+    onStart: (String) -> Unit,
     onDrag: (Float) -> Unit,
-    onSwap: (() -> Unit)? = null,
-) {
+    onEnd: () -> Unit,
+): Modifier =
+    composed {
+        val currentOnStart by rememberUpdatedState(onStart)
+        val currentOnDrag by rememberUpdatedState(onDrag)
+        val currentOnEnd by rememberUpdatedState(onEnd)
+        val haptic = LocalHapticFeedback.current
+        val timerScope = rememberCoroutineScope()
+        pointerInput(paneKey) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val width = size.width.toFloat()
+                val height = size.height.toFloat()
+                val inCenter =
+                    down.position.x in (width * 0.18f)..(width * 0.82f) &&
+                        down.position.y in (height * 0.28f)..(height * 0.72f)
+                if (!inCenter) return@awaitEachGesture
+
+                // 用独立协程计时，而不是把 awaitPointerEvent 包进 withTimeout。
+                // 后者在超时时会把指针事件作用域一起取消，表现就是按住多久都提不起来。
+                var triggered = false
+                var pressed = true
+                var lastY = down.position.y
+                val timer =
+                    timerScope.launch {
+                        delay(PANE_LONG_PRESS_MS)
+                        if (!pressed || triggered) return@launch
+                        triggered = true
+                        currentOnStart(paneKey)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            pressed = false
+                            break
+                        }
+                        if (!triggered) {
+                            if ((change.position - down.position).getDistance() >
+                                viewConfiguration.touchSlop
+                            ) {
+                                break
+                            }
+                        } else {
+                            val dy = change.position.y - lastY
+                            lastY = change.position.y
+                            change.consume()
+                            currentOnDrag(dy)
+                        }
+                    }
+                } finally {
+                    timer.cancel()
+                    if (triggered) currentOnEnd()
+                }
+            }
+        }
+    }
+
+/** 两块面板之间的拖拽条：上下拖动改比例。中间加粗的一小段横条提示可拖。 */
+@Composable
+private fun SplitHandle(onDrag: (Float) -> Unit) {
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .height(18.dp)
+                .height(22.dp)
                 .pointerInput(Unit) {
                     detectVerticalDragGestures { change, dragAmount ->
                         change.consume()
@@ -1382,27 +1659,14 @@ private fun SplitHandle(
                         ),
                     ),
         )
+        // 横向握把：与分隔线同向，只把中间一小段加粗；不再放竖条。
         Box(
             modifier =
                 Modifier
-                    .width(46.dp)
-                    .height(3.dp)
-                    .background(NightLine, RoundedCornerShape(3.dp)),
+                    .width(56.dp)
+                    .height(4.dp)
+                    .background(Accent.copy(alpha = 0.75f), RoundedCornerShape(2.dp)),
         )
-        if (onSwap != null) {
-            Box(
-                modifier =
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 14.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(NightRaised)
-                        .clickable(onClick = onSwap)
-                        .padding(horizontal = 8.dp, vertical = 1.dp),
-            ) {
-                Text("⇅", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
     }
 }
 
@@ -1448,11 +1712,16 @@ private fun MinimalRecordingPane(
         )
         Spacer(Modifier.height(26.dp))
         Text(
-            text = "点这里打开课堂设置，随时把转写、翻译、答题打开",
-            color = InkMuted.copy(alpha = 0.75f),
+            text = "打开课堂设置",
+            color = Accent,
             fontSize = 13.sp,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 24.dp).clickable { onOpenSettings() },
+            fontWeight = FontWeight.Medium,
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Accent.copy(alpha = 0.10f))
+                    .clickable { onOpenSettings() }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
         )
     }
 }
@@ -1578,7 +1847,7 @@ private fun AnswerPane(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "等待老师提问，答案会自动出现在这里",
+                        "老师提问后，答案会出现在这里",
                         color = InkMuted,
                         fontSize = 13.sp,
                     )
@@ -1586,7 +1855,7 @@ private fun AnswerPane(
             !liveQa ->
                 CenterHint(
                     title = "本课未开启课堂答题",
-                    subtitle = "新建课程时打开「课堂答题」，提问会自动在这里生成答案。",
+                    subtitle = "新建课程时打开「课堂答题」。",
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             history.isNotEmpty() ->
@@ -1612,7 +1881,7 @@ private fun AnswerPane(
             thinking ->
                 CenterHint(
                     title = "正在思考…",
-                    subtitle = "识别到提问后，AI 正在组织答案。",
+                    subtitle = "正在组织答案。",
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             else ->
@@ -1621,9 +1890,9 @@ private fun AnswerPane(
                     subtitle =
                         notice
                             ?: if (autoAnswer) {
-                                "听到问题后，答案会按顺序保存在这里，可上下滑动回看。"
+                                "识别到问题后，答案会按顺序出现在这里。"
                             } else {
-                                "手动模式：识别到问题后，点下方按钮才会请求 AI 答案。"
+                                "识别到问题后，点下方按钮生成答案。"
                             },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
@@ -2113,5 +2382,29 @@ private fun formatClassDuration(ms: Long): String {
     } else {
         "%02d:%02d".format(minutes, seconds)
     }
+}
+
+private const val PANE_ORDER_PREFS = "eye_class_pane_order"
+private const val PANE_ORDER_KEY = "visible_order_v1"
+private const val PANE_LONG_PRESS_MS = 1_000L
+private val DEFAULT_PANE_ORDER = listOf("transcript", "answer", "summary")
+
+/** 读取三块面板的默认顺序；旧版本没存过就按 转写 → 答题 → 总结。 */
+private fun loadPaneOrder(prefs: android.content.SharedPreferences): List<String> {
+    val saved =
+        prefs
+            .getString(PANE_ORDER_KEY, null)
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it in DEFAULT_PANE_ORDER }
+            .orEmpty()
+    return (saved + DEFAULT_PANE_ORDER.filterNot { it in saved }).distinct()
+}
+
+private fun savePaneOrder(
+    prefs: android.content.SharedPreferences,
+    order: List<String>,
+) {
+    prefs.edit().putString(PANE_ORDER_KEY, order.joinToString(",")).apply()
 }
 

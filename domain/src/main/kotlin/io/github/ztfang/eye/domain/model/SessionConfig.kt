@@ -58,7 +58,7 @@ data class SessionConfig(
     val highQualityAudio: Boolean = false,
     // ---- 显示层：只影响渲染，不影响任何计算 ----
     val showTranscript: Boolean = true,
-    val showSummary: Boolean = false,
+    val showSummary: Boolean = true,
     val showOriginal: Boolean = true,
     val showTranslation: Boolean = true,
     val showAnswer: Boolean = true,
@@ -89,6 +89,7 @@ data class SessionConfig(
                 showOriginal = true,
                 showTranslation = true,
                 showAnswer = true,
+                showSummary = true,
             )
 
         /** 只看答案：最低调的组合，屏幕上只留一行答案。 */
@@ -101,6 +102,7 @@ data class SessionConfig(
                 showOriginal = false,
                 showTranslation = false,
                 showAnswer = true,
+                showSummary = false,
             )
 
         /** 只记录不打扰：后台转录，不显示任何内容。 */
@@ -113,6 +115,7 @@ data class SessionConfig(
                 showOriginal = false,
                 showTranslation = false,
                 showAnswer = false,
+                showSummary = false,
             )
 
         /** 纯录音机：不转录、不联网、零费用。 */
@@ -126,6 +129,7 @@ data class SessionConfig(
                 showOriginal = false,
                 showTranslation = false,
                 showAnswer = false,
+                showSummary = false,
             )
     }
 }

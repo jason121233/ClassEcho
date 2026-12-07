@@ -75,6 +75,8 @@ class LocalLlmRuntime
             systemPrompt: String,
             userPrompt: String,
             maxTokens: Int = 240,
+            temperature: Float = 0.35f,
+            repeatPenalty: Float = 1.08f,
         ): Result<String> =
             withContext(Dispatchers.Default) {
                 if (!isSupported) {
@@ -87,7 +89,13 @@ class LocalLlmRuntime
                         ensureLoaded(modelId, modelPath)
                         val text =
                             backend
-                                ?.chat(systemPrompt, userPrompt, maxTokens)
+                                ?.chat(
+                                    systemPrompt = systemPrompt,
+                                    userPrompt = userPrompt,
+                                    maxTokens = maxTokens,
+                                    temperature = temperature,
+                                    repeatPenalty = repeatPenalty,
+                                )
                                 ?.trim()
                                 .orEmpty()
                         if (text.isBlank()) {

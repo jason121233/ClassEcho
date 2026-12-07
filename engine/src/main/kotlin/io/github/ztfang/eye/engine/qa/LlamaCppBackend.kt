@@ -42,6 +42,8 @@ internal class LlamaCppBackend {
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
+        temperature: Float = 0.35f,
+        repeatPenalty: Float = 1.08f,
     ): String {
         val current = model ?: error("本地模型尚未加载")
         val request =
@@ -52,10 +54,10 @@ internal class LlamaCppBackend {
                 .withInferenceCustomizer { params ->
                     params
                         .withNPredict(maxTokens)
-                        .withTemperature(0.35f)
+                        .withTemperature(temperature)
                         .withTopK(40)
                         .withTopP(0.9f)
-                        .withRepeatPenalty(1.08f)
+                        .withRepeatPenalty(repeatPenalty)
                         .withCachePrompt(true)
                 }
         return current.chat(request).firstContent.orEmpty()

@@ -237,11 +237,14 @@
     <!-- 分享 -->
     <string name="share_title">分享给朋友</string>
     <string name="share_intro">推荐你使用 %1$s ——</string>
-    <string name="share_desc">实时翻译字幕，支持多语种语音识别，轻松跨语言沟通。</string>
-    <string name="share_github">GitHub下载</string>
-    <string name="share_lanzou">蓝奏云下载</string>
-    <string name="share_link">链接：</string>
-    <string name="share_password">密码：</string>
+    <string name="share_desc">实时字幕、课堂答题、拍照搜题、课后总结。</string>
+    <string name="share_github">GitHub 下载</string>
+
+    <!-- 悬浮字幕前台通知 -->
+    <string name="floating_subtitle_channel_name">课堂回声 · 悬浮字幕</string>
+    <string name="floating_subtitle_channel_desc">悬浮字幕开启时显示</string>
+    <string name="floating_subtitle_notification_title">课堂回声 · 悬浮字幕运行中</string>
+    <string name="floating_subtitle_notification_text">点击返回应用</string>
 
     <!-- 提示/Toast -->
     <string name="tip_mic_permission_required">请先授予麦克风权限</string>
@@ -308,7 +311,7 @@
     <string name="update_no_notes">暂无更新说明</string>
     <string name="update_already_latest">当前已是最新版本</string>
     <string name="update_check_failed">检查更新失败，请检查网络</string>
-    <string name="update_notification_title">EyeOpener 更新</string>
+    <string name="update_notification_title">课堂回声更新</string>
     <string name="update_notification_desc">正在下载新版本...</string>
     <string name="update_downloading">下载中 %1$d%%</string>
     <string name="update_tap_install">点击安装</string>

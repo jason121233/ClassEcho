@@ -811,10 +811,10 @@ private fun LocalAnswerSection(
             run {
                 val bundledIds = LocalLlmModel.entries.filter { it.bundled }
                 if (bundledIds.isEmpty()) {
-                    "本安装包未内置任何答题模型，全部按需下载；下载完成后才能切到「本地模型」。"
+                    "未内置答题模型，需要先下载。"
                 } else {
                     val names = bundledIds.joinToString(" / ") { it.shortName }
-                    "本安装包已内置 $names，首次启用只需本机复制；其余档位体积更大，按需下载。"
+                    "已内置 $names；其他档位按需下载。"
                 }
             },
             style = MaterialTheme.typography.labelSmall,
@@ -841,7 +841,7 @@ private fun LocalKnowledgeSection(
     val installedPackCount = KnowledgePack.entries.count { packStates[it.id]?.installed == true }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            "基础知识库随安装包提供，不用下载；自己的讲义可以直接导入为纯文本。启用后的资料会自动加入答题检索。",
+            "内置基础资料；讲义可导入纯文本，一起参与答题检索。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             lineHeight = 18.sp,
@@ -861,7 +861,7 @@ private fun LocalKnowledgeSection(
             color = MaterialTheme.colorScheme.onBackground,
         )
         Text(
-            "已启用 $installedPackCount / ${KnowledgePack.entries.size} 个知识包。按学科筛选后逐包启用，启用后自动加入检索；知识包很小，随安装包提供，不额外耗流量。",
+            "已启用 $installedPackCount / ${KnowledgePack.entries.size} 个。启用后参与检索。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

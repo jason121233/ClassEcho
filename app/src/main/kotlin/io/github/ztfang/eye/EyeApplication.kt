@@ -23,7 +23,24 @@ class EyeApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        applySavedLocaleIfNeeded()
         registerBundledLlms()
+    }
+
+    /**
+     * 覆盖安装、系统清理，或用户之前在系统「应用语言」里选过英文时，
+     * AppCompat 的 per-app locale 会和 App 内保存的语言偏好不一致，界面会退回
+     * 系统语言（底部 Tab 变成 Home / Chat / Settings）。这里不再只在空列表时补，
+     * 而是只要和偏好不一致就强制对齐，保证升级后语言不漂移。
+     */
+    private fun applySavedLocaleIfNeeded() {
+        runCatching {
+            val prefs = getSharedPreferences("eye_opener_settings", Context.MODE_PRIVATE)
+            val lang = prefs.getString("interface_language", "zh") ?: "zh"
+            // 每次启动都对齐一次：覆盖安装后 AppCompat 的 per-app locale 可能是旧值，
+            // 只比较 getApplicationLocales() 有时拿不到真实资源语言，界面会先闪英文。
+            LocaleHelper.updateAppLocale(lang)
+        }.onFailure { Log.w(TAG, "恢复界面语言失败：${it.message}") }
     }
 
     /**

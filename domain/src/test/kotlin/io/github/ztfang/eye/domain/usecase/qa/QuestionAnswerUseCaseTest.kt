@@ -30,6 +30,7 @@ class QuestionAnswerUseCaseTest {
         override suspend fun analyze(
             context: List<String>,
             utterance: String,
+            localThreshold: Float?,
         ): Result<QaResult> {
             calls++
             return result()

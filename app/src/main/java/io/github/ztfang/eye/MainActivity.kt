@@ -19,16 +19,25 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
@@ -98,18 +107,25 @@ import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -118,6 +134,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import kotlin.math.abs
 import dagger.hilt.android.AndroidEntryPoint
 import io.github.ztfang.eye.domain.model.PostSessionTasks
 import io.github.ztfang.eye.domain.model.ModelCatalog
@@ -332,6 +349,8 @@ fun EyeOpenerApp(
     // 根组件与 OnboardingScreen 在同一次组合内相差 3ms，156ms 后才因数据到达而重组）。
     // 因此初值用 null 表示「未知」：未就绪时只铺一层主题背景，既不闪引导页也不留黑屏。
     val showOnboarding by settingsViewModel.showOnboarding.collectAsState(initial = null)
+    // 首页右上角的「?」可以重新打开教程；回放不修改首次引导标记。
+    var showOnboardingReplay by rememberSaveable { mutableStateOf(false) }
     if (showOnboarding == null) {
         Box(
             Modifier
@@ -340,9 +359,13 @@ fun EyeOpenerApp(
         )
         return
     }
-    if (showOnboarding == true) {
+    if (showOnboarding == true || showOnboardingReplay) {
+        val replay = showOnboardingReplay
         OnboardingScreen(
-            onFinished = { settingsViewModel.setShowOnboarding(false) },
+            replay = replay,
+            onFinished = {
+                if (replay) showOnboardingReplay = false else settingsViewModel.setShowOnboarding(false)
+            },
         )
         return
     }
@@ -448,13 +471,141 @@ fun EyeOpenerApp(
         // 每次启动静默查一次更新，有新版才提示；不打断使用，点「去更新」直接开浏览器
         StartupUpdatePrompt()
         // 导航主机，定义所有页面路由和对应的 Composable
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    // 屏幕中心附近的左右滑动作为三个一级 Tab 的补充手势：
+                    // 只在一级页生效，避开顶部栏、底部栏、输入法和边缘返回手势区。
+                    .tabSwipeNavigation(
+                        enabled = scaffoldRoute in topLevelRoutes && !imeVisibleOnChat && !hiddenByPage,
+                        onSwipe = { direction ->
+                            val fromIndex = navTabIndex(scaffoldRoute)
+                            if (fromIndex >= 0) {
+                                val targetIndex =
+                                    (fromIndex + direction).coerceIn(0, TOP_LEVEL_ROUTES.lastIndex)
+                                if (targetIndex != fromIndex) {
+                                    navController.navigate(TOP_LEVEL_ROUTES[targetIndex]) {
+                                        popUpTo(navController.graph.startDestinationId) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            }
+                        },
+                    ),
+        ) {
         NavHost(
             navController = navController,
             startDestination = Screen.Subtitle.route, // 默认启动页为字幕主屏
-            modifier = Modifier.padding(innerPadding),
+            modifier = Modifier.fillMaxSize(),
+            // 页面切换不再用淡入淡出：底部三个 Tab 按左右顺序横向滑动；
+            // 进入子页面时新卡片从右侧覆盖、旧页向左让出；返回时反向推出。
+            enterTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                val fromTab = navTabIndex(from)
+                val toTab = navTabIndex(to)
+                when {
+                    from == null || to == null -> EnterTransition.None
+                    fromTab >= 0 && toTab >= 0 -> {
+                        val direction = if (toTab > fromTab) 1 else -1
+                        slideInHorizontally(
+                            animationSpec = navSlideSpec(),
+                            initialOffsetX = { width -> direction * width },
+                        )
+                    }
+                    fromTab < 0 && toTab >= 0 ->
+                        // 从子页面直接回到一级页：一级页从左侧回位，子页面向右推出。
+                        slideInHorizontally(
+                            animationSpec = navSlideSpec(),
+                            initialOffsetX = { width -> -width / 4 },
+                        )
+                    else ->
+                        // 进入更深的页面：新页面从右侧盖上来。
+                        slideInHorizontally(
+                            animationSpec = navSlideSpec(),
+                            initialOffsetX = { width -> width },
+                        )
+                }
+            },
+            exitTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                val fromTab = navTabIndex(from)
+                val toTab = navTabIndex(to)
+                when {
+                    from == null || to == null -> ExitTransition.None
+                    fromTab >= 0 && toTab >= 0 -> {
+                        val direction = if (toTab > fromTab) 1 else -1
+                        slideOutHorizontally(
+                            animationSpec = navSlideSpec(),
+                            targetOffsetX = { width -> -direction * width },
+                        )
+                    }
+                    fromTab < 0 && toTab >= 0 ->
+                        slideOutHorizontally(
+                            animationSpec = navSlideSpec(),
+                            targetOffsetX = { width -> width },
+                        )
+                    else ->
+                        // 被新页面覆盖：旧页只向左退四分之一，露出下面的卡片。
+                        slideOutHorizontally(
+                            animationSpec = navSlideSpec(),
+                            targetOffsetX = { width -> -width / 4 },
+                        )
+                }
+            },
+            popEnterTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                val fromTab = navTabIndex(from)
+                val toTab = navTabIndex(to)
+                when {
+                    from == null || to == null -> EnterTransition.None
+                    fromTab >= 0 && toTab >= 0 -> {
+                        val direction = if (toTab > fromTab) 1 else -1
+                        slideInHorizontally(
+                            animationSpec = navSlideSpec(),
+                            initialOffsetX = { width -> direction * width },
+                        )
+                    }
+                    else ->
+                        // 返回上一级：上一页从左侧回位。
+                        slideInHorizontally(
+                            animationSpec = navSlideSpec(),
+                            initialOffsetX = { width -> -width / 4 },
+                        )
+                }
+            },
+            popExitTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                val fromTab = navTabIndex(from)
+                val toTab = navTabIndex(to)
+                when {
+                    from == null || to == null -> ExitTransition.None
+                    fromTab >= 0 && toTab >= 0 -> {
+                        val direction = if (toTab > fromTab) 1 else -1
+                        slideOutHorizontally(
+                            animationSpec = navSlideSpec(),
+                            targetOffsetX = { width -> -direction * width },
+                        )
+                    }
+                    else ->
+                        // 当前页向右推出。
+                        slideOutHorizontally(
+                            animationSpec = navSlideSpec(),
+                            targetOffsetX = { width -> width },
+                        )
+                }
+            },
         ) {
             // 三个主 Tab 页面
-            composable(Screen.Subtitle.route) { entry ->
+            page(Screen.Subtitle.route) { entry ->
                 SubtitleScreen(
                     subtitleManager = subtitleManager,
                     onNavigateToLocal = { navController.navigate(Screen.LocalModels.route) },
@@ -463,16 +614,17 @@ fun EyeOpenerApp(
                     onNavigateToCloudAsr = { navController.navigate(Screen.CloudAsr.route) },
                     onOpenSession = { id -> navController.navigate("session_detail/$id") },
                     onFullScreenChanged = { hiddenByPage = it },
+                    onHelpClick = { showOnboardingReplay = true },
                     // 再点一次「课堂」Tab 的回顶信号（LiquidGlassNavBar 写入，这里读出）
                     scrollToTop = entry.savedStateHandle.getStateFlow(SCROLL_TO_TOP_KEY, 0L),
                 )
             }
-            composable(Screen.Assistant.route) {
+            page(Screen.Assistant.route) {
                 // 现在是一级 Tab，不再需要返回箭头
                 AssistantScreen()
             }
             // 「课堂」列表并入首页（同一个 Tab 内展示全部课程），不再单独占一个底部 Tab。
-            composable("session_detail/{sessionId}") { entry ->
+            page("session_detail/{sessionId}") { entry ->
                 val id = entry.arguments?.getString("sessionId")?.toLongOrNull()
                 if (id != null) {
                     SessionDetailScreen(
@@ -482,7 +634,7 @@ fun EyeOpenerApp(
                     )
                 }
             }
-            composable(Screen.Settings.route) {
+            page(Screen.Settings.route) {
                 val context = LocalContext.current
                 // 离线模型失败的技术细节（域名/IP/证书/原始异常），供"翻译模型诊断"查看
                 val transDiagnostics by subtitleManager.translationModelDiagnostics.collectAsState()
@@ -491,12 +643,10 @@ fun EyeOpenerApp(
                     onApiClick = { navController.navigate(Screen.ApiSettings.route) },
                     onCloudClick = { navController.navigate(Screen.CloudTranslation.route) },
                     onCloudAsrClick = { navController.navigate(Screen.CloudAsr.route) },
-                    onHelpClick = { settingsViewModel.setShowOnboarding(true) },
+                    onHelpClick = { showOnboardingReplay = true },
                     onPersonalizationClick = { navController.navigate(Screen.Personalization.route) },
                     onHistoryClick = { navController.navigate(Screen.History.route) },
-                    // 反馈已改为站内弹窗 + 邮件直发（见 SettingsScreen 里的 showFeedbackDialog），
-                    // 旧的问卷星入口（v.wjx.cn）已废弃，这里保留空实现仅为兼容参数签名。
-                    onFeedbackClick = {},
+                    // 反馈已改为站内弹窗 + 邮件直发（见 SettingsScreen 里的 showFeedbackDialog）。
                     onShareClick = {
                         val shareIntent =
                             Intent(Intent.ACTION_SEND).apply {
@@ -505,14 +655,9 @@ fun EyeOpenerApp(
                                 putExtra(
                                     Intent.EXTRA_TEXT,
                                     context.getString(R.string.share_intro, context.getString(R.string.app_name)) +
-                                        "${context.getString(R.string.app_tagline)}\n" +
-                                        "${context.getString(R.string.share_desc)}\n\n" +
-                                        "${context.getString(
-                                            R.string.share_github,
-                                        )}：https://github.com/zt-Fang/EyeOpener-Translator/releases\n" +
-                                        "${context.getString(R.string.share_lanzou)}" +
-                                        "${context.getString(R.string.share_link)}https://eyeopener.lanzoul.com/b01d72jymf\n" +
-                                        "${context.getString(R.string.share_password)}7856",
+                                        "https://github.com/jason121233/ClassEcho\n\n" +
+                                        context.getString(R.string.share_desc) + "\n\n" +
+                                        "${context.getString(R.string.share_github)}：https://github.com/jason121233/ClassEcho/releases/latest",
                                 )
                             }
                         val chooser = Intent.createChooser(shareIntent, context.getString(R.string.share_title))
@@ -524,50 +669,155 @@ fun EyeOpenerApp(
             }
             // 设置子页面，通过 popBackStack 返回上一级。
             // 本地模型是三级结构：设置页（一级）→ 本地模型分类总览（二级）→ 答题模型 / 语音识别 / 知识库（三级）。
-            composable(Screen.LocalModels.route) {
+            page(Screen.LocalModels.route) {
                 LocalModelsScreen(
                     onBack = { navController.popBackStack() },
                     onOpenSection = { section -> navController.navigate(section.route) },
                 )
             }
             LocalModelsSection.entries.forEach { section ->
-                composable(section.route) {
+                page(section.route) {
                     LocalModelsScreen(
                         onBack = { navController.popBackStack() },
                         section = section,
                     )
                 }
             }
-            composable(Screen.ApiSettings.route) {
+            page(Screen.ApiSettings.route) {
                 ApiSettingsScreen(
                     onBack = { navController.popBackStack() },
                     onCloudAsrClick = { navController.navigate(Screen.CloudAsr.route) },
                 )
             }
-            composable(Screen.CloudAsr.route) {
+            page(Screen.CloudAsr.route) {
                 CloudAsrSettingsScreen(onBack = { navController.popBackStack() })
             }
-            composable(Screen.CloudTranslation.route) {
+            page(Screen.CloudTranslation.route) {
                 CloudTranslationSettingsScreen(onBack = { navController.popBackStack() })
             }
-            composable(Screen.Personalization.route) {
+            page(Screen.Personalization.route) {
                 PersonalizationScreen(
                     onBack = { navController.popBackStack() },
                     subtitleManager = subtitleManager,
                 )
             }
-            composable(Screen.History.route) {
+            page(Screen.History.route) {
                 HistoryScreen(
                     historyRepository = historyRepository,
                     onBack = { navController.popBackStack() },
                 )
             }
         }
+        }
     }
 }
 
 /** 首页 SavedStateHandle 里“再点一次课堂 Tab 回到顶部”的计数键。 */
 private const val SCROLL_TO_TOP_KEY = "scroll_to_top"
+
+/** 底部三个一级 Tab 的顺序，决定横向滑动的方向。 */
+private val TOP_LEVEL_ROUTES =
+    listOf(
+        Screen.Subtitle.route,
+        Screen.Assistant.route,
+        Screen.Settings.route,
+    )
+
+private fun navTabIndex(route: String?): Int = TOP_LEVEL_ROUTES.indexOf(route)
+
+private fun navSlideSpec() =
+    tween<IntOffset>(
+        durationMillis = 300,
+        easing = FastOutSlowInEasing,
+    )
+
+/**
+ * 给每个 NavHost 页面垫一层不透明的青蓝渐变。
+ * 页面本身大多用透明 Scaffold，滑动换页时旧页面会从新页面底下透出来；
+ * 统一在这里铺底，卡片左右滑动/覆盖时才是干净的实心页面。
+ */
+private fun androidx.navigation.NavGraphBuilder.page(
+    route: String,
+    content: @Composable (androidx.navigation.NavBackStackEntry) -> Unit,
+) {
+    composable(route) { entry ->
+        GradientBackground {
+            content(entry)
+        }
+    }
+}
+
+/**
+ * 内容区左右滑动切换一级 Tab。
+ *
+ * 设计约束（参考 Material Tabs 的「swipe within the content area」）：
+ *  - 只在屏幕中心区域起手，避开系统边缘返回手势、顶部操作栏和底部导航；
+ *  - 先做方向锁定：竖向位移超过 touch slop 就立即放弃，把手势交还给列表滚动；
+ *  - 横向锁定后消费事件，避免同一手势同时触发子组件；
+ *  - 距离超过屏宽 16% 或横向速度超过 300dp/s 才切换，防止轻触误触；
+ *  - 输入法弹出、开始上课整页、非一级页面时完全关闭。
+ */
+private fun Modifier.tabSwipeNavigation(
+    enabled: Boolean,
+    onSwipe: (Int) -> Unit,
+): Modifier =
+    composed {
+        if (!enabled) return@composed this
+        val currentOnSwipe by rememberUpdatedState(onSwipe)
+        val minFling = with(LocalDensity.current) { 300.dp.toPx() }
+        pointerInput(enabled, minFling) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val width = size.width.toFloat()
+                val height = size.height.toFloat()
+                val inCenter =
+                    down.position.x in (width * 0.10f)..(width * 0.90f) &&
+                        down.position.y in (height * 0.20f)..(height * 0.80f)
+                if (!inCenter) return@awaitEachGesture
+
+                val tracker = VelocityTracker()
+                tracker.addPosition(down.uptimeMillis, down.position)
+                var horizontal = false
+                var cancelled = false
+                var dx = 0f
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    if (!change.pressed) break
+                    val delta = change.position - down.position
+                    if (!horizontal) {
+                        val ax = abs(delta.x)
+                        val ay = abs(delta.y)
+                        if (ax > viewConfiguration.touchSlop && ax > ay * 1.2f) {
+                            horizontal = true
+                        } else if (ay > viewConfiguration.touchSlop) {
+                            cancelled = true
+                            break
+                        }
+                    }
+                    if (horizontal) {
+                        // 子组件已经在处理这个横向手势（例如横向列表），不要再抢。
+                        if (change.isConsumed) {
+                            cancelled = true
+                            break
+                        }
+                        change.consume()
+                        dx = delta.x
+                    }
+                }
+                if (cancelled || !horizontal) return@awaitEachGesture
+                val velocityX = tracker.calculateVelocity().x
+                val movedEnough = abs(dx) >= width * 0.16f
+                val flickedEnough =
+                    abs(velocityX) >= minFling && abs(dx) >= viewConfiguration.touchSlop * 2
+                if (movedEnough || flickedEnough) {
+                    // 手指向左 = 看右边下一页；向右 = 回上一页。
+                    currentOnSwipe(if (dx < 0f) 1 else -1)
+                }
+            }
+        }
+    }
 
 // ============================== 字幕主屏 ==============================
 
@@ -932,6 +1182,8 @@ fun SubtitleScreen(
     onOpenSession: (Long) -> Unit = {},
     // 开始上课页是「整页任务」，需要把底部 Tab 栏藏起来，避免表单被 Tab 栏压住。
     onFullScreenChanged: (Boolean) -> Unit = {},
+    // 首页右上角「?」：重新打开新手教程。
+    onHelpClick: () -> Unit = {},
     // 再点一次「课堂」Tab 时递增，首页列表随之滚回顶部；null 表示不需要这个行为。
     scrollToTop: StateFlow<Long>? = null,
     settingsViewModel: io.github.ztfang.eye.viewmodel.SettingsViewModel = hiltViewModel(),
@@ -1352,26 +1604,45 @@ fun SubtitleScreen(
         verticalArrangement = Arrangement.spacedBy(Dimens.SectionGap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 顶部栏：只留标题。右上角原来挂了「AI 助手」「设置」两个圆形入口，
-        // 现在两者都搬进了底部液态玻璃栏（对话 / 设置），首页右上角不再放任何东西。
+        // 顶部栏：标题 + 右上角「?」。底部三个 Tab 负责一级导航，
+        // 「?」只做一件事：随时把新手教程重新打开。
         item {
-            Column(
+            Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = Dimens.ScreenPaddingH),
+                verticalAlignment = Alignment.Top,
             ) {
-                Text(
-                    text = "课堂回声",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Text(
-                    text = "今天这节课，想怎么记？",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "课堂回声",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "录音、转写、答题、总结",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = onHelpClick,
+                    modifier =
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.62f))
+                            .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                        contentDescription = "新手教程",
+                        modifier = Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -1394,13 +1665,13 @@ fun SubtitleScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "准备开始今天的课",
+                            text = "准备上课",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF1F2A44),
                         )
                         Text(
-                            text = "录音、实时字幕、翻译、课堂答题和课后总结，一节课里全部搞定。",
+                            text = "填个课程名，或者直接开始。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color(0xFF4A5878),
                         )
@@ -1479,6 +1750,7 @@ fun SubtitleScreen(
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             )
                             Text(
                                 text =
@@ -2118,7 +2390,7 @@ fun AssistantScreen(onBack: (() -> Unit)? = null) {
                     }
                 }
             },
-            modifier = Modifier,
+            modifier = Modifier.padding(bottom = 8.dp),
         )
     }
 }
@@ -2149,7 +2421,6 @@ fun SettingsScreen(
     onHelpClick: () -> Unit = {}, // 右上角问号：重新查看引导/帮助
     onPersonalizationClick: () -> Unit = {}, // 点击个性化设置
     onHistoryClick: () -> Unit = {}, // 点击历史记录
-    onFeedbackClick: () -> Unit = {}, // 点击意见反馈
     onShareClick: () -> Unit = {}, // 点击分享给朋友
     translationDiagnostics: String? = null, // 最近一次离线模型失败的技术细节
     onClearTranslationDiagnostics: () -> Unit = {},
@@ -2264,7 +2535,7 @@ fun SettingsScreen(
                         setDestinationInExternalFilesDir(
                             context,
                             Environment.DIRECTORY_DOWNLOADS,
-                            "EyeOpener-update.apk",
+                            "ClassEcho-update.apk",
                         )
                         setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                         setAllowedOverMetered(true)
@@ -2318,7 +2589,7 @@ fun SettingsScreen(
             val apkFile =
                 java.io.File(
                     context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                    "EyeOpener-update.apk",
+                    "ClassEcho-update.apk",
                 )
             if (!apkFile.exists()) {
                 downloadState = "dl_error"
@@ -2386,6 +2657,7 @@ fun SettingsScreen(
         // 设置列表
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(Dimens.SettingsSectionGap),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

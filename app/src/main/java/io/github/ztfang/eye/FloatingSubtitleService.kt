@@ -555,10 +555,10 @@ class FloatingSubtitleService : Service() {
         val channel =
             NotificationChannel(
                 CHANNEL_ID,
-                "Floating subtitle",
+                getString(R.string.floating_subtitle_channel_name),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Active when the live subtitle overlay is running"
+                description = getString(R.string.floating_subtitle_channel_desc)
                 setShowBadge(false)
                 setSound(null, null)
             }
@@ -578,8 +578,8 @@ class FloatingSubtitleService : Service() {
         return NotificationCompat
             .Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("EyeOpener 字幕运行中")
-            .setContentText("点击返回应用")
+            .setContentTitle(getString(R.string.floating_subtitle_notification_title))
+            .setContentText(getString(R.string.floating_subtitle_notification_text))
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentIntent)

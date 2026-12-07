@@ -1016,8 +1016,8 @@ class ClassroomSessionManager
                         }
                     result
                         .onSuccess { raw ->
-                            val clean = raw.trim().trim('`').trim()
-                            if (clean.isNotBlank()) {
+                            val clean = sanitizeLiveSummaryBlock(raw, _liveSummary.value)
+                            if (clean != null) {
                                 _liveSummary.value = _liveSummary.value + clean
                                 liveSummaryLastAt = System.currentTimeMillis()
                                 appendLiveSummaryToFile(clean)
@@ -1050,6 +1050,60 @@ class ClassroomSessionManager
                 append("\n\n只输出这段对应的 3-6 条 Markdown 无序列表，每行以“- ”开头，")
                 append("保留公式、数字、定义、作业；不要标题、不要开场白、不要复述全文。")
             }
+
+        /**
+         * 清洗实时总结块。
+         *
+         * 本地 1.5B 常带回“好的，以下是本段要点”这类开场白、``` 代码围栏、
+         * 或者把上一段原样再抄一遍。旧实现直接 `raw.trim()` 就上屏，用户看到
+         * 的就是一段段前言和重复条目。这里只保留真正的列表项，并与前文去重。
+         */
+        private fun sanitizeLiveSummaryBlock(
+            raw: String,
+            previousBlocks: List<String>,
+        ): String? {
+            var text = raw.trim()
+            if (text.startsWith("```")) {
+                text = text.removePrefix("```markdown").removePrefix("```md").removePrefix("```")
+                val end = text.lastIndexOf("```")
+                if (end >= 0) text = text.substring(0, end)
+            }
+            text = text.trim()
+            if (text.isBlank()) return null
+
+            val previousLines =
+                previousBlocks
+                    .flatMap { it.lines() }
+                    .map { it.replace(Regex("""\s+"""), "").trim() }
+                    .filter { it.length >= 6 }
+                    .toSet()
+
+            val bullets = mutableListOf<String>()
+            text.lines().forEach { line ->
+                val trimmed = line.trim()
+                if (trimmed.isBlank() || trimmed.startsWith("#")) return@forEach
+                val isBullet =
+                    trimmed.startsWith("- ") || trimmed.startsWith("* ") ||
+                        trimmed.startsWith("• ") || trimmed.startsWith("· ")
+                if (!isBullet) return@forEach
+                val item = io.github.ztfang.eye.domain.model.SummarySanitizer.cleanItem(trimmed) ?: return@forEach
+                val normalized = item.replace(Regex("""\s+"""), "")
+                if (normalized.length < 4) return@forEach
+                if (previousLines.any { it == normalized || (it.length >= 8 && normalized.contains(it)) }) {
+                    return@forEach
+                }
+                if (bullets.any { it.replace(Regex("""\s+"""), "") == normalized }) return@forEach
+                bullets += item
+            }
+            if (bullets.isNotEmpty()) {
+                return bullets.take(8).joinToString("\n") { "- $it" }
+            }
+            // 模型没按列表输出：整段压缩成一条，至少不要把前言和围栏原样糊上去
+            val fallback =
+                io.github.ztfang.eye.domain.model.SummarySanitizer.cleanItem(text)
+                    ?: return null
+            return "- $fallback"
+        }
 
         /** 增量写盘：一节课一个 md，每次只在末尾追加一段，旧内容不重写。 */
         private fun appendLiveSummaryToFile(block: String) {
