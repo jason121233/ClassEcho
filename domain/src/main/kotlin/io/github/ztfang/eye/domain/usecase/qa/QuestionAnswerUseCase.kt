@@ -43,6 +43,7 @@ class QuestionAnswerUseCase
             utterance: String,
             context: List<String>? = null,
             nowMs: Long = System.currentTimeMillis(),
+            confidenceThreshold: Float = MIN_CONFIDENCE,
         ): QaResult? {
             val clean = utterance.trim()
             if (clean.length < MIN_LENGTH) return null
@@ -63,9 +64,9 @@ class QuestionAnswerUseCase
                 val started = System.currentTimeMillis()
                 val result = engine.analyze(context = promptContext, utterance = clean).getOrThrow()
                 if (!result.isQuestion) return null
-                // 云端仍用 0.4 过滤非提问；本地/云端补答的置信度是“答案把握”，
-                // 低分代表需要补答，不代表不是提问，不能在这里直接丢弃。
-                if (result.source == QaSource.CLOUD && result.confidence < MIN_CONFIDENCE) return null
+                // 置信度门槛由课堂设置里的滑杆决定：低于门槛就当这一句不是提问，
+                // 宁可不答，也不要在没听清的时候瞎答。
+                if (result.confidence < confidenceThreshold) return null
 
                 lastAnswerAt = nowMs
                 recentQuestions[normalized] = nowMs

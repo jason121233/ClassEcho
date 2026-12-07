@@ -58,6 +58,7 @@ data class SessionConfig(
     val highQualityAudio: Boolean = false,
     // ---- 显示层：只影响渲染，不影响任何计算 ----
     val showTranscript: Boolean = true,
+    val showSummary: Boolean = false,
     val showOriginal: Boolean = true,
     val showTranslation: Boolean = true,
     val showAnswer: Boolean = true,
@@ -65,7 +66,7 @@ data class SessionConfig(
     /** 输入方式；切到 [InputMode.IME] 会停掉内置录音，把麦克风让给输入法。 */
     val inputMode: InputMode = InputMode.BUILTIN,
     /** 本地模型对「这句是不是提问」的置信度门槛，低于它才改走 API / 判为非提问。 */
-    val qaConfidenceThreshold: Float = 0.55f,
+    val qaConfidenceThreshold: Float = 0.45f,
 ) {
     /** 至少开一个处理项，否则这节课没有任何产物。 */
     val hasAnyProcessing: Boolean

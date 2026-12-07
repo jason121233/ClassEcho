@@ -129,6 +129,7 @@ fun LiveClassScreen(
     val config by session.config.collectAsState()
     val paused by session.isPaused.collectAsState()
     val answerHistory by session.answerHistory.collectAsState()
+    val liveSummary by session.liveSummary.collectAsState()
     val detectedQuestion by session.detectedQuestion.collectAsState()
     val autoAnswer by session.autoAnswer.collectAsState()
     val qaThinking by session.qaThinking.collectAsState()
@@ -145,6 +146,8 @@ fun LiveClassScreen(
     // 转写块在上下分屏里占的权重，拖动分隔条改它；重进页面保持上次比例。
     var transcriptWeight by rememberSaveable { mutableFloatStateOf(3f) }
     var summaryChoice by remember { mutableStateOf<SummaryBackend?>(null) }
+    // 结束默认导出一份 md（含课堂实时总结）；不想留文件可以在这里关掉
+    var exportMd by remember { mutableStateOf(true) }
     var finishing by remember { mutableStateOf(false) }
     var finishError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -233,6 +236,7 @@ fun LiveClassScreen(
                 PostSessionTasks(
                     generateSummary = summaryBackend != null,
                     summaryBackend = summaryBackend ?: SummaryBackend.CLOUD,
+                    exportMarkdown = exportMd,
                 ),
             )
         }
@@ -276,7 +280,8 @@ fun LiveClassScreen(
             val showTranscript = config.showTranscript
             val showAnswer = config.showAnswer
             val totalWeight = 5f
-            if (!showTranscript && !showAnswer) {
+            val showSummary = config.showSummary
+            if (!showTranscript && !showAnswer && !showSummary) {
                 MinimalRecordingPane(
                     paused = paused,
                     elapsedMs = elapsed,
@@ -320,7 +325,7 @@ fun LiveClassScreen(
                             }
                         }
 
-                        if (showTranscript && showAnswer) {
+                        if (showTranscript && (showAnswer || showSummary)) {
                             SplitHandle(
                                 onDrag = { dy ->
                                     transcriptWeight =
@@ -330,25 +335,49 @@ fun LiveClassScreen(
                             )
                         }
 
-                        if (showAnswer) {
-                            val answerIdle =
-                                answerHistory.isEmpty() && detectedQuestion == null && !qaThinking && notice == null
-                            AnswerPane(
-                                history = answerHistory,
-                                detectedQuestion = detectedQuestion,
-                                thinking = qaThinking,
-                                liveQa = config.liveQa,
-                                autoAnswer = autoAnswer,
-                                paused = paused,
-                                notice = notice,
-                                onAutoAnswerChange = session::setAutoAnswer,
-                                onAnswerNow = session::answerLatestQuestion,
-                                compact = answerIdle,
+                        if (showAnswer || showSummary) {
+                            Column(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
                                         .weight(if (showTranscript) totalWeight - transcriptWeight else 1f),
-                            )
+                            ) {
+                                if (showAnswer) {
+                                    val answerIdle =
+                                        answerHistory.isEmpty() &&
+                                            detectedQuestion == null &&
+                                            !qaThinking &&
+                                            notice == null
+                                    AnswerPane(
+                                        history = answerHistory,
+                                        detectedQuestion = detectedQuestion,
+                                        thinking = qaThinking,
+                                        liveQa = config.liveQa,
+                                        autoAnswer = autoAnswer,
+                                        paused = paused,
+                                        notice = notice,
+                                        onAutoAnswerChange = session::setAutoAnswer,
+                                        onAnswerNow = session::answerLatestQuestion,
+                                        compact = answerIdle,
+                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                    )
+                                }
+                                if (showAnswer && showSummary) {
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .height(1.dp)
+                                                .background(NightLine),
+                                    )
+                                }
+                                if (showSummary) {
+                                    SummaryPane(
+                                        blocks = liveSummary,
+                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -421,6 +450,30 @@ fun LiveClassScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = InkMuted,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("导出 Markdown", color = Ink, fontSize = 14.sp)
+                            Text(
+                                "转写全文 + 问答 + 实时总结，存到 应用文件/Exports",
+                                color = InkMuted,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Switch(
+                            checked = exportMd,
+                            onCheckedChange = { exportMd = it },
+                            colors =
+                                SwitchDefaults.colors(
+                                    checkedThumbColor = Night,
+                                    checkedTrackColor = Accent,
+                                    uncheckedThumbColor = InkMuted,
+                                    uncheckedTrackColor = NightLine,
+                                ),
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -525,6 +578,12 @@ private fun ClassroomSettingsSheet(
                 subtitle = "识别到老师的提问时自动作答",
                 checked = config.liveQa,
                 onCheckedChange = { onConfigChange(config.copy(liveQa = it)) },
+            )
+            SettingSwitchRow(
+                title = "实时总结",
+                subtitle = "每 2 分钟或满 500 字，把前面的内容压成一段大纲（模型空闲时才跑）",
+                checked = config.showSummary,
+                onCheckedChange = { onConfigChange(config.copy(showSummary = it)) },
             )
 
             Spacer(Modifier.height(10.dp))
@@ -952,6 +1011,69 @@ private fun ManualComposer(
                         contentDescription = "记入字幕",
                         tint = if (draft.isNotBlank()) Night else InkMuted,
                         modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 实时总结面板：每段是 Markdown 大纲，随时间往下长，自动滚到底。 */
+@Composable
+private fun SummaryPane(
+    blocks: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(blocks.size) {
+        if (blocks.isNotEmpty()) runCatching { listState.scrollToItem(blocks.lastIndex) }
+    }
+    Column(
+        modifier = modifier.background(Brush.verticalGradient(listOf(NightRaised, Night))),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Filled.AutoAwesome,
+                contentDescription = null,
+                tint = AccentBlue,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (blocks.isEmpty()) "实时总结" else "实时总结 · ${blocks.size} 段",
+                color = AccentBlue,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.sp,
+            )
+        }
+        if (blocks.isEmpty()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    "开讲后每 2 分钟（或满 500 字）在这里追加一段大纲，课后可直接导出 md",
+                    color = InkMuted.copy(alpha = 0.7f),
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 28.dp),
+                )
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 22.dp, end = 22.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                itemsIndexed(blocks) { _, block ->
+                    Text(
+                        text = block,
+                        color = Ink.copy(alpha = 0.9f),
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp,
                     )
                 }
             }

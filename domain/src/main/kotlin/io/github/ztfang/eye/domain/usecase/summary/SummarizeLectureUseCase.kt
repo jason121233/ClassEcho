@@ -28,6 +28,19 @@ class SummarizeLectureUseCase
 
         fun isReady(selected: SummaryEngine): Boolean = selected.isReady()
 
+        /** 云端总结引擎是否可用；实时总结在没有本地模型时靠它。 */
+        fun isCloudReady(): Boolean = engine.isReady()
+
+        /**
+         * 直接做一次补全，不做 Map-Reduce。
+         *
+         * 实时总结每次只处理「上次之后的一小段」，走完整 Map-Reduce 既慢又没必要。
+         */
+        suspend fun complete(
+            systemPrompt: String,
+            userContent: String,
+        ): Result<String> = engine.complete(systemPrompt, userContent)
+
         suspend fun summarize(
             transcript: String,
             onProgress: (Float) -> Unit = {},

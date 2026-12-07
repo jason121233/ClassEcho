@@ -246,6 +246,21 @@ class ClassroomSessionManager
         private var deferredJob: Job? = null
 
         /**
+         * 实时总结：每生成一次就追加一段 Markdown 大纲。
+         *
+         * 只把「上次总结之后的新内容」喂给模型，旧内容已经在上一段里了，
+         * 这样长课也不会把上下文越滚越大，本地 1.5B 也扛得住。
+         */
+        private val _liveSummary = MutableStateFlow<List<String>>(emptyList())
+        val liveSummary: StateFlow<List<String>> = _liveSummary.asStateFlow()
+
+        private val liveSummaryLock = Any()
+        private val liveSummaryPending = StringBuilder()
+        private var liveSummaryLastAt = 0L
+        private var liveSummaryJob: Job? = null
+        private var liveSummaryWatchdog: Job? = null
+
+        /**
          * 从上一问开始的课堂上下文。
          *
          * 只保留 final 行，避免 partial 反复改写污染上下文；一旦识别出新问题，
@@ -386,6 +401,13 @@ class ClassroomSessionManager
                     detectedQuestionContext = emptyList()
                     _autoAnswer.value = true
                     _answerHistory.value = emptyList()
+                    _liveSummary.value = emptyList()
+                    synchronized(liveSummaryLock) { liveSummaryPending.setLength(0) }
+                    liveSummaryLastAt = System.currentTimeMillis()
+                    liveSummaryJob?.cancel()
+                    liveSummaryJob = null
+                    liveSummaryWatchdog?.cancel()
+                    liveSummaryWatchdog = null
                     synchronized(qaSubmitLock) {
                         pendingQuestion = null
                         pendingContext = emptyList()
@@ -519,6 +541,8 @@ class ClassroomSessionManager
             // 本堂课全文进入本地知识库：后面的提问可以用到更早讲过的定义/公式，
             // 而不只是最近 5 行上下文。
             knowledgeBase.appendTranscript(clean)
+            // 实时总结：先攒进待总结缓冲，满足双阈值且模型空闲时在后台压成大纲
+            appendLiveSummaryRow(clean)
             val snapshot: String
             val rows: Int
             synchronized(textLock) {
@@ -633,7 +657,11 @@ class ClassroomSessionManager
             }
             scope.launch {
                 try {
-                    val result = questionAnswer.onFinal(question, context)
+                    val result = questionAnswer.onFinal(
+                    question,
+                    context,
+                    confidenceThreshold = _config.value.qaConfidenceThreshold,
+                )
                     // 暂停期间返回的旧答案不再上屏，避免“暂停了还在答题”。
                     if (result != null && !_isPaused.value) {
                         synchronized(qaSubmitLock) {
@@ -794,6 +822,124 @@ class ClassroomSessionManager
             deferredJob = null
             Log.d(TAG, "deferred answer fired: $question")
             requestAnswer(question, context)
+        }
+
+        /**
+         * 实时总结：攒稿 + 触发。
+         *
+         * 双阈值——距上次 ≥2 分钟且新增 ≥500 字才生成；另有 5 分钟保底检查，
+         * 攒够 200 字就强插一次，避免老师讲得慢时整节课都没有总结。
+         * 只在 LLM 空闲时跑，答题永远优先，绝不和答题抢同一个本地模型。
+         */
+        private fun appendLiveSummaryRow(row: String) {
+            if (!_config.value.showSummary) return
+            synchronized(liveSummaryLock) {
+                if (liveSummaryPending.isNotEmpty()) liveSummaryPending.append('\n')
+                liveSummaryPending.append(row)
+            }
+            startLiveSummaryWatchdog()
+            maybeGenerateLiveSummary()
+        }
+
+        private fun startLiveSummaryWatchdog() {
+            if (liveSummaryWatchdog?.isActive == true) return
+            liveSummaryWatchdog =
+                scope.launch {
+                    while (isActive()) {
+                        delay(LIVE_SUMMARY_CHECK_MS)
+                        maybeGenerateLiveSummary(hard = true)
+                    }
+                }
+        }
+
+        private fun maybeGenerateLiveSummary(hard: Boolean = false) {
+            if (!isActive() || _isPaused.value || !_config.value.showSummary) return
+            if (liveSummaryJob?.isActive == true) return
+            // 答题优先：有请求在飞就等下一轮，不抢同一个模型
+            if (_qaThinking.value || qaRequestInFlight) return
+            val chars = synchronized(liveSummaryLock) { liveSummaryPending.length }
+            if (chars < LIVE_SUMMARY_HARD_MIN_CHARS) return
+            val idleMs = System.currentTimeMillis() - liveSummaryLastAt
+            val due =
+                (idleMs >= LIVE_SUMMARY_INTERVAL_MS && chars >= LIVE_SUMMARY_MIN_CHARS) ||
+                    (hard && idleMs >= LIVE_SUMMARY_CHECK_MS && chars >= LIVE_SUMMARY_HARD_MIN_CHARS)
+            if (!due) return
+            val chunk =
+                synchronized(liveSummaryLock) {
+                    val text = liveSummaryPending.toString().trim()
+                    liveSummaryPending.setLength(0)
+                    text
+                }
+            if (chunk.isBlank()) return
+            val previous = _liveSummary.value.lastOrNull().orEmpty()
+            val localReady = localSummaryEngine.isReady()
+            liveSummaryJob =
+                scope.launch {
+                    val result =
+                        if (localReady) {
+                            localSummaryEngine.complete(
+                                LIVE_SUMMARY_SYSTEM,
+                                buildLiveSummaryPrompt(previous, chunk),
+                            )
+                        } else if (summarizeLecture.isCloudReady()) {
+                            summarizeLecture.complete(
+                                LIVE_SUMMARY_SYSTEM,
+                                buildLiveSummaryPrompt(previous, chunk),
+                            )
+                        } else {
+                            Result.failure(IllegalStateException("没有可用的总结模型"))
+                        }
+                    result
+                        .onSuccess { raw ->
+                            val clean = raw.trim().trim('`').trim()
+                            if (clean.isNotBlank()) {
+                                _liveSummary.value = _liveSummary.value + clean
+                                liveSummaryLastAt = System.currentTimeMillis()
+                                appendLiveSummaryToFile(clean)
+                            }
+                        }.onFailure {
+                            // 失败静默：把内容放回缓冲，下一轮再试，不打扰上课
+                            synchronized(liveSummaryLock) {
+                                if (liveSummaryPending.isEmpty()) {
+                                    liveSummaryPending.append(chunk)
+                                } else {
+                                    liveSummaryPending.append('\n').append(chunk)
+                                }
+                            }
+                        }
+                }
+        }
+
+        private fun buildLiveSummaryPrompt(
+            previous: String,
+            chunk: String,
+        ): String =
+            buildString {
+                if (previous.isNotBlank()) {
+                    append("上一段大纲（只用于衔接，不要重复）：\n")
+                    append(previous.take(500))
+                    append("\n\n")
+                }
+                append("这是老师刚刚讲的新内容：\n")
+                append(chunk.take(4000))
+                append("\n\n只输出这段对应的 3-6 条 Markdown 无序列表，每行以“- ”开头，")
+                append("保留公式、数字、定义、作业；不要标题、不要开场白、不要复述全文。")
+            }
+
+        /** 增量写盘：一节课一个 md，每次只在末尾追加一段，旧内容不重写。 */
+        private fun appendLiveSummaryToFile(block: String) {
+            val id = _activeSessionId.value ?: return
+            val course = currentCourseName
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val dir = java.io.File(context.filesDir, "live-summary").apply { mkdirs() }
+                    val file = java.io.File(dir, "session-$id.md")
+                    if (!file.exists()) {
+                        file.writeText("# $course · 课堂实时总结\n\n")
+                    }
+                    file.appendText("$block\n\n")
+                }
+            }
         }
 
         fun clearAnswer() {
@@ -1136,6 +1282,14 @@ class ClassroomSessionManager
                     val safeCourse = session.courseName.replace(UNSAFE_FILENAME_CHARS, "_").trim().ifBlank { "未命名课程" }
                     val file = File(dir, "课堂_${safeCourse.take(20)}_$stamp.md")
                     file.writeText(buildMarkdown(session, summary))
+                    // 课堂里攒下的实时总结单独落在一个 md 里，导出时并进同一份，课后打开就是完整笔记
+                    val liveFile = File(File(context.filesDir, "live-summary"), "session-$sessionId.md")
+                    if (liveFile.exists()) {
+                        val live = runCatching { liveFile.readText() }.getOrDefault("")
+                        if (live.isNotBlank()) {
+                            file.appendText("\n\n---\n\n## 课堂实时总结\n\n" + live.substringAfter("\n\n", live).trim() + "\n")
+                        }
+                    }
                     // 只提示文件名：/storage/emulated/0/Android/data/... 这种路径
                     // Android 11+ 的文件管理器根本进不去，给用户看也没用。
                     _events.tryEmit(ClassroomEvent.Message("已导出：${file.name}"))
@@ -1335,6 +1489,17 @@ class ClassroomSessionManager
 
             /** 提问挂起多久还没等到下一句，就兜底作答（老师在等你们回答时不能一直不答）。 */
             private const val ANSWER_DEFER_TIMEOUT_MS = 8_000L
+
+            /** 实时总结：距上次满 2 分钟且新增满 500 字，生成一段。 */
+            private const val LIVE_SUMMARY_INTERVAL_MS = 120_000L
+            private const val LIVE_SUMMARY_MIN_CHARS = 500
+
+            /** 保底：每 5 分钟检查一次，攒够 200 字就强插一段。 */
+            private const val LIVE_SUMMARY_CHECK_MS = 300_000L
+            private const val LIVE_SUMMARY_HARD_MIN_CHARS = 200
+
+            private const val LIVE_SUMMARY_SYSTEM =
+                "你是课堂实时笔记助手。只根据给到的原文提炼要点，禁止补充、禁止推测；输出 Markdown 无序列表。"
             private const val MAX_QA_HISTORY = 40
             private const val MAX_QA_CONTEXT_ROWS = 14
             private const val MAX_QA_CONTEXT_CHARS = 1_800
