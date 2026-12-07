@@ -46,6 +46,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -160,6 +161,10 @@ fun LiveClassScreen(
     // 拍照搜题：相机拍完直接上多模态大模型，结果弹层展示
     var photoBusy by remember { mutableStateOf(false) }
     var photoAnswer by remember { mutableStateOf<String?>(null) }
+    // 文字提问：不走 ASR，直接把问题发给大模型
+    var showAskDialog by remember { mutableStateOf(false) }
+    var askDraft by remember { mutableStateOf("") }
+    var askBusy by remember { mutableStateOf(false) }
     var pendingPhotoUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val cameraLauncher =
         androidx.activity.compose.rememberLauncherForActivityResult(
@@ -315,6 +320,8 @@ fun LiveClassScreen(
                 onSettings = { showSettings = true },
                 onCamera = { if (!photoBusy) launchCamera() },
                 cameraBusy = photoBusy,
+                onAsk = { showAskDialog = true },
+                askBusy = askBusy,
                 onTogglePause = {
                     if (finishing) return@LiveHeader
                     if (paused) {
@@ -334,9 +341,22 @@ fun LiveClassScreen(
 
             val showTranscript = config.showTranscript
             val showAnswer = config.showAnswer
-            val totalWeight = 5f
             val showSummary = config.showSummary
-            if (!showTranscript && !showAnswer && !showSummary) {
+            // 转写 / 答题 / 总结三块的位置与高度都可调：拖分隔条改高度，点分隔条上的 ⇅ 互换相邻两块。
+            var paneOrderText by rememberSaveable { mutableStateOf("transcript,answer,summary") }
+            var answerWeight by rememberSaveable { mutableFloatStateOf(1f) }
+            var summaryWeight by rememberSaveable { mutableFloatStateOf(1f) }
+            val paneOrder = paneOrderText.split(",").filter { it.isNotBlank() }
+            val visiblePanes =
+                paneOrder.filter { key ->
+                    when (key) {
+                        "transcript" -> showTranscript
+                        "answer" -> showAnswer
+                        "summary" -> showSummary
+                        else -> false
+                    }
+                }
+            if (visiblePanes.isEmpty()) {
                 MinimalRecordingPane(
                     paused = paused,
                     elapsedMs = elapsed,
@@ -346,92 +366,110 @@ fun LiveClassScreen(
             } else {
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     val totalPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                    val weightOf: (String) -> Float = { key ->
+                        when (key) {
+                            "transcript" -> transcriptWeight
+                            "answer" -> answerWeight
+                            else -> summaryWeight
+                        }
+                    }
+                    val setWeight: (String, Float) -> Unit = { key, value ->
+                        when (key) {
+                            "transcript" -> transcriptWeight = value
+                            "answer" -> answerWeight = value
+                            else -> summaryWeight = value
+                        }
+                    }
+                    val totalWeight = visiblePanes.sumOf { weightOf(it).toDouble() }.toFloat().coerceAtLeast(1f)
                     Column(modifier = Modifier.fillMaxSize()) {
-                        if (showTranscript) {
+                        visiblePanes.forEachIndexed { index, key ->
                             Box(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
-                                        .weight(transcriptWeight)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(Color(0xFF101722), Night, Night),
-                                            ),
+                                        .weight(weightOf(key))
+                                        .then(
+                                            if (key == "transcript") {
+                                                Modifier.background(
+                                                    Brush.verticalGradient(
+                                                        listOf(Color(0xFF101722), Night, Night),
+                                                    ),
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
                                         ),
                             ) {
-                                TranscriptPane(
-                                    lines = lines,
-                                    listState = listState,
-                                    paused = paused,
-                                    transcribe = config.transcribe,
-                                    showOriginal = config.showOriginal,
-                                    showTranslation = config.showTranslation,
-                                    runtimeError = runtimeError,
-                                    inputMode = config.inputMode,
-                                    draft = manualDraft,
-                                    onDraftChange = { manualDraft = it },
-                                    onSubmitDraft = {
-                                        val text = manualDraft
-                                        manualDraft = ""
-                                        subtitleManager.appendManualLine(text)
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                                when (key) {
+                                    "transcript" ->
+                                        TranscriptPane(
+                                            lines = lines,
+                                            listState = listState,
+                                            paused = paused,
+                                            transcribe = config.transcribe,
+                                            showOriginal = config.showOriginal,
+                                            showTranslation = config.showTranslation,
+                                            runtimeError = runtimeError,
+                                            inputMode = config.inputMode,
+                                            draft = manualDraft,
+                                            onDraftChange = { manualDraft = it },
+                                            onSubmitDraft = {
+                                                val text = manualDraft
+                                                manualDraft = ""
+                                                subtitleManager.appendManualLine(text)
+                                            },
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    "answer" -> {
+                                        val answerIdle =
+                                            answerHistory.isEmpty() &&
+                                                detectedQuestion == null &&
+                                                !qaThinking &&
+                                                notice == null
+                                        AnswerPane(
+                                            history = answerHistory,
+                                            detectedQuestion = detectedQuestion,
+                                            thinking = qaThinking,
+                                            liveQa = config.liveQa,
+                                            autoAnswer = autoAnswer,
+                                            paused = paused,
+                                            notice = notice,
+                                            onAutoAnswerChange = session::setAutoAnswer,
+                                            onAnswerNow = session::answerLatestQuestion,
+                                            compact = answerIdle,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                    else ->
+                                        SummaryPane(
+                                            blocks = liveSummary,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                }
                             }
-                        }
-
-                        if (showTranscript && (showAnswer || showSummary)) {
-                            SplitHandle(
-                                onDrag = { dy ->
-                                    transcriptWeight =
-                                        (transcriptWeight - dy / totalPx * totalWeight)
-                                            .coerceIn(1.2f, totalWeight - 1.2f)
-                                },
-                            )
-                        }
-
-                        if (showAnswer || showSummary) {
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .weight(if (showTranscript) totalWeight - transcriptWeight else 1f),
-                            ) {
-                                if (showAnswer) {
-                                    val answerIdle =
-                                        answerHistory.isEmpty() &&
-                                            detectedQuestion == null &&
-                                            !qaThinking &&
-                                            notice == null
-                                    AnswerPane(
-                                        history = answerHistory,
-                                        detectedQuestion = detectedQuestion,
-                                        thinking = qaThinking,
-                                        liveQa = config.liveQa,
-                                        autoAnswer = autoAnswer,
-                                        paused = paused,
-                                        notice = notice,
-                                        onAutoAnswerChange = session::setAutoAnswer,
-                                        onAnswerNow = session::answerLatestQuestion,
-                                        compact = answerIdle,
-                                        modifier = Modifier.fillMaxWidth().weight(1f),
-                                    )
-                                }
-                                if (showAnswer && showSummary) {
-                                    Box(
-                                        modifier =
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .height(1.dp)
-                                                .background(NightLine),
-                                    )
-                                }
-                                if (showSummary) {
-                                    SummaryPane(
-                                        blocks = liveSummary,
-                                        modifier = Modifier.fillMaxWidth().weight(1f),
-                                    )
-                                }
+                            if (index < visiblePanes.lastIndex) {
+                                val next = visiblePanes[index + 1]
+                                SplitHandle(
+                                    onDrag = { dy ->
+                                        val delta = dy / totalPx * totalWeight
+                                        val cur = weightOf(key)
+                                        val nxt = weightOf(next)
+                                        val lower = 0.8f
+                                        val newCur = (cur - delta).coerceIn(lower, (cur + nxt - lower).coerceAtLeast(lower))
+                                        setWeight(key, newCur)
+                                        setWeight(next, (cur + nxt - newCur).coerceAtLeast(lower))
+                                    },
+                                    onSwap = {
+                                        val list = paneOrder.toMutableList()
+                                        val i = list.indexOf(key)
+                                        val j = list.indexOf(next)
+                                        if (i >= 0 && j >= 0) {
+                                            list[i] = next
+                                            list[j] = key
+                                            paneOrderText = list.joinToString(",")
+                                        }
+                                    },
+                                )
                             }
                         }
                     }
@@ -575,6 +613,49 @@ fun LiveClassScreen(
     photoAnswer?.let { text ->
         PhotoAnswerSheet(text = text, onDismiss = { photoAnswer = null })
     }
+
+    if (showAskDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!askBusy) showAskDialog = false },
+            containerColor = NightRaised,
+            title = { Text("文字提问", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = askDraft,
+                    onValueChange = { askDraft = it },
+                    placeholder = { Text("比如：刚才那个公式是怎么推出来的？", color = InkMuted, fontSize = 13.sp) },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val q = askDraft.trim()
+                        if (q.isEmpty() || askBusy) return@TextButton
+                        showAskDialog = false
+                        askBusy = true
+                        scope.launch {
+                            session.askText(q)
+                                .onSuccess {
+                                    photoAnswer = it
+                                    askDraft = ""
+                                }.onFailure { notice = "提问失败：${it.message ?: "未知错误"}" }
+                            askBusy = false
+                        }
+                    },
+                ) {
+                    Text("提问", color = Accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAskDialog = false }) {
+                    Text("取消", color = InkMuted)
+                }
+            },
+        )
+    }
 }
 
 /** 拍照搜题结果：整段解答可滚动、可长按复制。 */
@@ -597,7 +678,7 @@ private fun PhotoAnswerSheet(
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
         ) {
-            Text("拍照搜题", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Text("解答", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
             Text(
                 text,
@@ -865,6 +946,8 @@ private fun LiveHeader(
     onSettings: () -> Unit,
     onCamera: () -> Unit,
     cameraBusy: Boolean,
+    onAsk: () -> Unit,
+    askBusy: Boolean,
     onTogglePause: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -916,6 +999,30 @@ private fun LiveHeader(
                         color = if (paused) PauseAmber else InkMuted,
                         fontSize = 12.sp,
                     )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                onClick = onAsk,
+                enabled = !finishing,
+                shape = RoundedCornerShape(50),
+                color = Color(0xFF17222B),
+            ) {
+                Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    if (askBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Accent,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Edit,
+                            contentDescription = "文字提问",
+                            tint = InkMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(8.dp))
@@ -1245,9 +1352,12 @@ private fun SummaryPane(
     }
 }
 
-/** 两块面板之间的拖拽条：上下拖动改比例，中间一道细线加一个短横握把。 */
+/** 两块面板之间的拖拽条：上下拖动改比例，点右侧 ⇅ 互换这两块的位置。 */
 @Composable
-private fun SplitHandle(onDrag: (Float) -> Unit) {
+private fun SplitHandle(
+    onDrag: (Float) -> Unit,
+    onSwap: (() -> Unit)? = null,
+) {
     Box(
         modifier =
             Modifier
@@ -1279,6 +1389,20 @@ private fun SplitHandle(onDrag: (Float) -> Unit) {
                     .height(3.dp)
                     .background(NightLine, RoundedCornerShape(3.dp)),
         )
+        if (onSwap != null) {
+            Box(
+                modifier =
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 14.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(NightRaised)
+                        .clickable(onClick = onSwap)
+                        .padding(horizontal = 8.dp, vertical = 1.dp),
+            ) {
+                Text("⇅", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
 

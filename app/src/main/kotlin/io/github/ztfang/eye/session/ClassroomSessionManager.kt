@@ -123,6 +123,40 @@ class ClassroomSessionManager
                 }
             }
 
+        /** 手动文字提问：不经过 ASR，直接把问题连同最近课堂内容交给大模型。 */
+        suspend fun askText(question: String): Result<String> =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    if (question.isBlank()) error("问题不能为空")
+                    if (!settingsRepository.isLlmConfigReady.first()) {
+                        error("尚未配置大模型，请到「设置 → API 设置」填写")
+                    }
+                    val recent =
+                        synchronized(qaContextLock) {
+                            val all = qaContextRows.joinToString("\n")
+                            if (all.length > 1_600) all.takeLast(1_600) else all
+                        }
+                    val user =
+                        buildString {
+                            if (recent.isNotBlank()) {
+                                appendLine("【这节课最近的讲解】")
+                                appendLine(recent)
+                                appendLine()
+                            }
+                            appendLine("我的问题：${question.trim()}")
+                            append("请直接回答，中文，必要时给公式、步骤和例子。")
+                        }
+                    llmClient.chat(
+                        messages =
+                            listOf(
+                                "system" to "你是课堂助教。回答要贴合这节课正在讲的内容，不要泛泛而谈。",
+                                "user" to user,
+                            ),
+                        maxTokens = 1_600,
+                    )
+                }
+            }
+
         private fun scaleDown(
             source: android.graphics.Bitmap,
             maxSide: Int,

@@ -158,6 +158,7 @@ import io.github.ztfang.eye.util.LocaleHelper
 import io.github.ztfang.eye.util.PermissionHelper
 import io.github.ztfang.eye.viewmodel.SubtitleManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -444,6 +445,8 @@ fun EyeOpenerApp(
         },
         containerColor = Color.Transparent,
     ) { innerPadding ->
+        // 每次启动静默查一次更新，有新版才提示；不打断使用，点「去更新」直接开浏览器
+        StartupUpdatePrompt()
         // 导航主机，定义所有页面路由和对应的 Composable
         NavHost(
             navController = navController,
@@ -2799,3 +2802,98 @@ fun SettingsScreen(
     }
 }
 
+
+/** 启动时静默检查 GitHub 最新 release：只有确实有新版才弹窗，检查失败一字不提。 */
+@Composable
+private fun StartupUpdatePrompt() {
+    val context = LocalContext.current
+    var latest by remember { mutableStateOf<String?>(null) }
+    var downloadUrl by remember { mutableStateOf<String?>(null) }
+    var notes by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        if (startupUpdateChecked) return@LaunchedEffect
+        startupUpdateChecked = true
+        val info =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn =
+                        java.net.URL("https://api.github.com/repos/jason121233/ClassEcho/releases/latest")
+                            .openConnection() as java.net.HttpURLConnection
+                    conn.requestMethod = "GET"
+                    conn.connectTimeout = 6_000
+                    conn.readTimeout = 6_000
+                    conn.setRequestProperty("Accept", "application/vnd.github.v3+json")
+                    val json = org.json.JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val tag = json.optString("tag_name", json.optString("name", ""))
+                    val apk =
+                        json.getJSONArray("assets").let { arr ->
+                            (0 until arr.length()).firstNotNullOfOrNull { i ->
+                                val obj = arr.getJSONObject(i)
+                                if (obj.getString("name").endsWith(".apk")) obj.getString("browser_download_url") else null
+                            }
+                        } ?: json.optString("html_url")
+                    Triple(tag, apk, json.optString("body", ""))
+                }.getOrNull()
+            }
+        val tag = info?.first ?: return@LaunchedEffect
+        if (!startupVersionNewer(BuildConfig.VERSION_NAME, tag)) return@LaunchedEffect
+        latest = tag
+        downloadUrl = info.second
+        notes = info.third
+    }
+
+    val tag = latest
+    if (tag != null) {
+        AlertDialog(
+            onDismissRequest = { latest = null },
+            title = { Text("发现新版本 $tag") },
+            text = {
+                Text(
+                    notes.lineSequence().filter { it.isNotBlank() }.take(8).joinToString("\n").ifBlank {
+                        "建议更新到最新版本，体验完整功能。"
+                    },
+                    maxLines = 10,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val url = downloadUrl
+                        latest = null
+                        if (!url.isNullOrBlank()) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                )
+                            }
+                        }
+                    },
+                ) {
+                    Text("去更新")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { latest = null }) { Text("以后再说") }
+            },
+        )
+    }
+}
+
+private var startupUpdateChecked = false
+
+/** 语义化版本比较：remote 比 current 新返回 true。 */
+private fun startupVersionNewer(current: String, remote: String): Boolean {
+    val cur = current.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+    val rem = remote.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+    for (i in 0 until maxOf(cur.size, rem.size)) {
+        val c = cur.getOrElse(i) { 0 }
+        val r = rem.getOrElse(i) { 0 }
+        if (r > c) return true
+        if (r < c) return false
+    }
+    return false
+}
