@@ -136,6 +136,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlin.math.abs
 import dagger.hilt.android.AndroidEntryPoint
+import io.github.ztfang.eye.domain.model.AiBackend
 import io.github.ztfang.eye.domain.model.PostSessionTasks
 import io.github.ztfang.eye.domain.model.ModelCatalog
 import io.github.ztfang.eye.domain.model.ModelStatus
@@ -1245,6 +1246,11 @@ fun SubtitleScreen(
     val sessionManager = subtitleManager.classroomSession
     val activeSessionId by sessionManager.activeSessionId.collectAsState()
     val sessionStartedAt by sessionManager.sessionStartedAt.collectAsState()
+    // 纯本地 / 混合模式不依赖 API Key；只有全 API 才校验云端配置。
+    val qaBackend by sessionManager.aiBackend.collectAsState()
+    val localLlmModelId by settingsViewModel.localLlmModelId.collectAsStateWithLifecycle(initialValue = "")
+    val localLlmStates by settingsViewModel.localLlmStates.collectAsStateWithLifecycle()
+    val localModelReady = localLlmStates[localLlmModelId]?.installed == true
     val sessionProgress by sessionManager.progress.collectAsState()
     val recentSessions by sessionManager.observeSessions().collectAsStateWithLifecycle(initialValue = emptyList())
     // 会话配置（参数/录制开关）——必须在组合期用 State 读取，
@@ -1559,7 +1565,7 @@ fun SubtitleScreen(
                 }
                 pendingConfig = config
                 pendingCourse = course
-                if (config.liveQa && !isLlmReady) {
+                if (config.liveQa && qaBackend == AiBackend.CLOUD && !isLlmReady) {
                     // 中断开始流程时必须把 pendingConfig 一起清掉：
                     // 旧实现留着一个“已确认但没开课”的快照，下次从别的入口回来点开始
                     // 会用这份过期配置直接建课。
@@ -1568,10 +1574,34 @@ fun SubtitleScreen(
                     showNewCoursePage = false
                     Toast.makeText(
                         context,
-                        "课堂答题需要先配置可用的 AI Key，配置完成后再开始课堂",
+                        "全 API 模式需要先配置 AI Key；也可以切到本地模型，免 Key 上课",
                         Toast.LENGTH_LONG,
                     ).show()
                     onNavigateToApi()
+                    return@NewCourseScreen
+                }
+                if (config.liveQa && qaBackend == AiBackend.LOCAL && !localModelReady) {
+                    pendingConfig = null
+                    pendingCourse = ""
+                    showNewCoursePage = false
+                    Toast.makeText(
+                        context,
+                        "本地模型还没准备好，先到「设置 → 本地模型」启用；之后不用 API Key",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    onNavigateToLocal()
+                    return@NewCourseScreen
+                }
+                if (config.liveQa && qaBackend == AiBackend.HYBRID && !localModelReady && !isLlmReady) {
+                    pendingConfig = null
+                    pendingCourse = ""
+                    showNewCoursePage = false
+                    Toast.makeText(
+                        context,
+                        "混合模式至少要有一个可用来源：本地模型或云端 API Key",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    onNavigateToLocal()
                     return@NewCourseScreen
                 }
                 // 翻译引擎在“真正开始”这一刻才写全局：用户在表单里来回点几下又取消，

@@ -4,7 +4,7 @@
 
 课堂回声是一个 Android 课堂辅助工具：手机放在课桌上，打开全屏课堂模式，它会在本机完成语音识别、断句、字幕滚动和课堂录音；需要 AI 能力时，再由你选择并配置自己的模型服务。项目源码公开，但**不允许商业使用**。
 
-> 当前版本：**v1.7.1**（versionCode 23）  
+> 当前版本：**v1.8.2**（versionCode 26）  
 > 安装包：[GitHub Releases](https://github.com/jason121233/ClassEcho/releases/latest)  
 > English README：[README.en.md](README.en.md)  
 > 源码许可：[PolyForm Noncommercial 1.0.0](LICENSE)（source-available，非 OSI 开源）
@@ -58,54 +58,25 @@
 
 - Android 9.0（API 28）及以上
 - 仅 arm64-v8a（arm64 手机，含绝大多数 2020 年后的机型；模拟器需要 arm64 镜像）
-- 存储：精简版约 1.35 GiB，全量版约 2.39 GiB，建议再留 2–3 GB 给模型释放与录音
+- 存储：精简版约 1.35 GiB；如需 1.5B，再预留约 1.1 GB
 - 离线字幕不需要网络；本地模型答题、本地翻译和本地总结不需要 API Key；云端答题、云端翻译、云端精修和云端总结需要网络与对应 Key
 
-### 安装 v1.7.1
+### 安装 v1.8.2
 
-这一版发两个包，按手机存储选一个即可，功能完全相同：
+v1.8.2 只发精简包，内置 Qwen2.5-0.5B。需要 1.5B 时，在「设置 → 本地模型 → 答题模型」里下载；下载后可直接跑标准长对话测速。
 
-| 包 | 体积 | 内置答题模型 | 适合 |
-| --- | --- | --- | --- |
-| `ClassEcho-v1.7.1-slim.apk` | 1.35 GiB | 仅 Qwen2.5-0.5B | 存储紧张、只想先试试 |
-| `ClassEcho-v1.7.1-full.apk` | 2.39 GiB | 0.5B + 1.5B | 想开箱就用 1.5B 默认档 |
-
-精简版可以后续在「设置 → 本地模型 → 答题模型」里下载 1.5B；全量版不需要再下。
-
-**精简版（推荐先装这个）**
-
-1. 打开 [Releases](https://github.com/jason121233/ClassEcho/releases/latest)，下载 `ClassEcho-v1.7.1-slim.apk`。
+1. 打开 [Releases](https://github.com/jason121233/ClassEcho/releases/latest)，下载 `ClassEcho-1.8.2-slim.apk`。
 2. 在手机文件管理器中点击 APK；系统提示“禁止安装未知应用”时按提示授权。
-3. 首次打开按引导授予麦克风、通知权限；引导最后一页会问一次「是否现在补齐推荐模型」，同意后会静默下载 FireRed 高精度语音识别（约 740 MB）和 Qwen2.5-1.5B（约 1.1 GB），下完自动设为默认。
+3. 首次打开按引导授予麦克风、通知权限。纯本地使用可以跳过 API Key，在引导页或「设置 → 本地模型」里选全本地。
 
-**全量版**
-
-GitHub 单个 Release 附件上限 2 GiB，而全量包 2.39 GiB，因此拆成两个分卷：
-
-1. 下载 `ClassEcho-v1.7.1-full.7z.001` 与 `ClassEcho-v1.7.1-full.7z.002`，两个都要，放在同一文件夹。
-2. 解压 `.001`（手机用 ZArchiver，电脑用 `7z x ClassEcho-v1.7.1-full.7z.001`），得到 `ClassEcho-v1.7.1-full.apk`。
-3. 安装方式与上面一致。
-
-从 v1.7.0 升级可以直接覆盖安装，不用卸载重装（两版签名相同）。
+从 v1.8.1 或更早版本可以直接覆盖安装，不用卸载重装（签名相同）。
 
 **校验信息：**
 
 ```text
-文件：ClassEcho-v1.7.1-slim.apk
-大小：1,450,292,414 字节
-SHA-256：C208AABF810A070D7A4AD21CAD8A24C585CA617C5B51A3B7FEEAD2F3B7004F5D
-
-文件：ClassEcho-v1.7.1-full.apk
-大小：2,567,613,332 字节
-SHA-256：965719617C76068B439B9E2E997B0A5E526F4242A12AE3ED2C1D3B9F240DFB6B
-
-分卷：ClassEcho-v1.7.1-full.7z.001
-大小：1,363,148,800 字节
-SHA-256：81FEEBD833236CDCA1561C2DD2C1D1F83F29F65C5E3CFE5230A86448B0D6D310
-
-分卷：ClassEcho-v1.7.1-full.7z.002
-大小：1,204,464,686 字节
-SHA-256：BF0B65F9D0EEF6D6DDBC24A1B3E098608151F1A30083D071F49D28A1152932D2
+文件：ClassEcho-1.8.2-slim.apk
+大小：1,450,810,578 字节
+SHA-256：B6F8C2086B6F8A65B07DE260A6BED6140D79044EDA80C14DF5C271473E989B28
 ```
 
 超大 APK 安装报错时，可用 `adb install -r -t --no-streaming <apk>` 重试；模拟器（应用宝、雷电等）需要 arm64 镜像才能装。
@@ -309,7 +280,7 @@ $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 产物默认在：
 
 ```text
-app\build\outputs\apk\debug\ClassEcho-v1.7.1.apk
+app\build\outputs\apk\debug\ClassEcho-v1.8.2.apk
 ```
 
 ### 内置模型
@@ -330,10 +301,10 @@ pwsh -File tools/fetch-bundled-models.ps1
 
 ```powershell
 # 全量版（0.5B + 1.5B）
-.\gradlew.bat :app:assembleRelease '-PclassEchoApkName=ClassEcho-v1.7.1-full.apk' --console=plain
+.\gradlew.bat :app:assembleRelease '-PclassEchoApkName=ClassEcho-v1.8.2-full.apk' --console=plain
 
 # 精简版（先把 1.5B 的 gguf 移出 assets，只留 0.5B）
-.\gradlew.bat :app:assembleRelease '-PclassEchoApkName=ClassEcho-v1.7.1-slim.apk' --console=plain
+.\gradlew.bat :app:assembleRelease '-PclassEchoApkName=ClassEcho-1.8.2-slim.apk' --console=plain
 ```
 
 产物在 `app\build\outputs\apk\release\`。同一变体每次构建会清空该目录，先构建的包要先另存。
@@ -399,7 +370,10 @@ AudioRecord 16 kHz
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
-| **v1.7.1** | 2026-12-06 | 当前版本；意见反馈直发作者 QQ 邮箱（无邮件客户端时自动复制到剪贴板），检查更新改拉本仓库 Release，引导页文案重写并支持一键静默预下载 FireRed + 1.5B，修掉底栏在模拟器里消失；仅 arm64、minSdk 28、release 签名 |
+| **v1.8.2** | 2026-12-08 | 当前版本；纯本地模式免 API Key，API Key 可单独删除，本地模型新增固定长对话测速与四档建议；仅 arm64、minSdk 28、release 签名 |
+| **v1.8.1** | 2026-12-06 | 新手教程与全应用文案精简，三面板长按 1 秒换位，页面转场与安全边距 |
+| **v1.8.0** | 2026-12-06 | AI 来源三档（全本地 / 混合 / 全 API），课堂拍照搜题，三面板可换位与文字提问 |
+| v1.7.1 | 2026-12-06 | 意见反馈直发作者 QQ 邮箱（无邮件客户端时自动复制到剪贴板），检查更新改拉本仓库 Release，引导页文案重写并支持一键静默预下载 FireRed + 1.5B，修掉底栏在模拟器里消失 |
 | **v1.7.0** | 2026-12-05 | 开始页可选本地 ML Kit / 云端翻译 API / AI 大模型翻译；结束课堂和课程详情生成总结前可选本地 Qwen 或云端大模型，也可明确不生成 |
 | **v1.6.0** | 2026-12-05 | 扩展知识库从 4 个增至 26 个可选学科包，覆盖数学、自然科学、工程与计算机、人文社科、语言写作、通识健康；设置页支持按学科筛选 |
 | v1.5.9 | 2026-12-05 | 本地 Qwen 成句纠错：结合前几行上下文修正同音字、专业术语和标点，原始字幕先上屏、校对后替换，再交给翻译和答题上下文 |
@@ -407,7 +381,7 @@ AudioRecord 16 kHz
 | v1.5.7 | 2026-12 | partial 稳定 900 ms 提前答题；底部改为可滚动“问答记录” |
 | v1.5.6 | 2026-12 | 全屏课堂、青蓝主题、答题修复 |
 
-> 本仓库当前发布 **v1.7.1 全量版 / 精简版** 与 **v1.5.8 标准版**。更早的 APK 在本机已不存在，无法原样上传；为避免伪造历史产物，仓库不提供旧 APK，只在变更记录中保留版本说明。更早的变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 本仓库当前发布 **v1.8.2 精简版** 与 **v1.5.8 标准版**。更早的 APK 在本机已不存在，无法原样上传；为避免伪造历史产物，仓库不提供旧 APK，只在变更记录中保留版本说明。更早的变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 

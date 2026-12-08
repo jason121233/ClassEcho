@@ -4,7 +4,7 @@
 
 ClassEcho is a classroom assistant for Android. It records the lecture, runs offline speech recognition on the device, scrolls live subtitles, and can optionally call a model provider that **you** choose and pay for. The source is public, but **commercial use is not permitted**.
 
-> Current version: **v1.7.0** (versionCode 22)  
+> Current version: **v1.8.2** (versionCode 26)  
 > Download: [GitHub Releases](https://github.com/jason121233/ClassEcho/releases/latest)  
 > License: [PolyForm Noncommercial 1.0.0](LICENSE) — source-available, not OSI open source
 

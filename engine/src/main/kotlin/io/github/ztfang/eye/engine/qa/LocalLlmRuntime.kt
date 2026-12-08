@@ -1,6 +1,7 @@
 package io.github.ztfang.eye.engine.qa
 
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +109,67 @@ class LocalLlmRuntime
                     } catch (e: Exception) {
                         Log.e(TAG, "本地推理失败：${e.javaClass.simpleName}: ${e.message}", e)
                         _state.value = LocalLlmRuntimeState.Error(e.message ?: "本地推理失败")
+                        Result.failure(e)
+                    }
+                }
+            }
+
+        /**
+         * 固定长对话测速。模型加载不计入速度；测的是长上下文 prefill 之后的 decode 速率。
+         * 同一时间只允许一个推理任务，避免和课堂答题抢 CPU。
+         */
+        suspend fun benchmark(
+            modelId: String,
+            modelName: String,
+            modelPath: String,
+        ): Result<LocalModelBenchmark> =
+            withContext(Dispatchers.Default) {
+                if (!isSupported) {
+                    return@withContext Result.failure(
+                        UnsupportedOperationException("当前设备不支持本地模型（需要 Android 9+ 且 arm64）"),
+                    )
+                }
+                mutex.withLock {
+                    try {
+                        ensureLoaded(modelId, modelPath)
+                        val started = SystemClock.elapsedRealtime()
+                        val stats =
+                            backend?.chatWithStats(
+                                systemPrompt = LocalModelBenchmark.SYSTEM_PROMPT,
+                                userPrompt = LocalModelBenchmark.USER_PROMPT,
+                                maxTokens = LocalModelBenchmark.BENCHMARK_MAX_TOKENS,
+                                temperature = 0.2f,
+                                repeatPenalty = 1.05f,
+                                cachePrompt = false,
+                            ) ?: error("本地模型尚未加载")
+                        val elapsedMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
+                        if (stats.text.isBlank()) {
+                            return@withLock Result.failure(IllegalStateException("本地模型没有生成内容"))
+                        }
+                        val completionTokens =
+                            stats.completionTokens.toInt().takeIf { it > 0 }
+                                ?: stats.text.length.coerceAtLeast(1)
+                        val predictedMs =
+                            stats.predictedMs.toLong().takeIf { it > 0 } ?: elapsedMs
+                        val tokensPerSecond =
+                            stats.predictedPerSecond.takeIf { it > 0.0 }
+                                ?: (completionTokens * 1000.0 / predictedMs)
+                        Result.success(
+                            LocalModelBenchmark(
+                                modelId = modelId,
+                                modelName = modelName,
+                                tokensPerSecond = tokensPerSecond,
+                                completionTokens = completionTokens,
+                                promptTokens = stats.promptTokens.toInt(),
+                                predictedMs = predictedMs,
+                                elapsedMs = elapsedMs,
+                            ),
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "本地测速失败：${e.javaClass.simpleName}: ${e.message}", e)
+                        _state.value = LocalLlmRuntimeState.Error(e.message ?: "本地测速失败")
                         Result.failure(e)
                     }
                 }

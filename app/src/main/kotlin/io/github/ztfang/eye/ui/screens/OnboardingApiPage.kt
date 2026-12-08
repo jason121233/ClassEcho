@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.ztfang.eye.domain.model.AiBackend
 import io.github.ztfang.eye.domain.model.CloudAsrCatalog
 import io.github.ztfang.eye.domain.model.CloudAsrProvider
 import io.github.ztfang.eye.domain.model.LocalLlmModel
@@ -92,6 +93,7 @@ fun OnboardingApiPage(
     val currentModel by settingsViewModel.llmModel.collectAsStateWithLifecycle(initialValue = "")
     val localRuntimeState by settingsViewModel.localRuntimeState.collectAsStateWithLifecycle()
     val localSupported = localRuntimeState !is LocalLlmRuntimeState.Unsupported
+    val aiBackend by settingsViewModel.aiBackend.collectAsStateWithLifecycle(initialValue = AiBackend.CLOUD)
 
     var provider by rememberSaveable { mutableStateOf(LLMProvider.DEEP_SEEK) }
     var apiKey by rememberSaveable { mutableStateOf("") }
@@ -152,26 +154,28 @@ fun OnboardingApiPage(
     }
 
     fun save() {
-        if (apiKey.isBlank()) {
-            error = "请填写 API Key，或点「稍后设置」。"
+        if (apiKey.isBlank() && aiBackend == AiBackend.CLOUD) {
+            error = "请填写 API Key，或点「先用本地模型」/「稍后设置」。"
             return
         }
         if (baseUrl.isBlank() || model.isBlank()) {
             error = "请填写 Base URL 和模型。"
             return
         }
-        when (provider) {
-            LLMProvider.CLAUDE -> settingsViewModel.setClaudeKey(apiKey.trim())
-            else -> {
-                settingsViewModel.setOpenAiKey(apiKey.trim())
-                settingsViewModel.setOpenAiKeyProvider(provider.name)
+        if (apiKey.isNotBlank()) {
+            when (provider) {
+                LLMProvider.CLAUDE -> settingsViewModel.setClaudeKey(apiKey.trim())
+                else -> {
+                    settingsViewModel.setOpenAiKey(apiKey.trim())
+                    settingsViewModel.setOpenAiKeyProvider(provider.name)
+                }
             }
         }
         settingsViewModel.setLlmUrl(baseUrl.trim().trimEnd('/'))
         settingsViewModel.setLlmModel(model.trim())
         settingsViewModel.setLlmProvider(provider.name)
 
-        if (useCloudAsr && cloudProvider != null) {
+        if (useCloudAsr && cloudProvider != null && apiKey.isNotBlank()) {
             val validAsrModel =
                 cloudProvider.models.firstOrNull { it.id == asrModel.trim() }?.id
                     ?: cloudProvider.models.firstOrNull()?.id

@@ -84,6 +84,7 @@ import io.github.ztfang.eye.domain.model.SherpaOnnxModel
 import io.github.ztfang.eye.domain.model.VoskLanguage
 import io.github.ztfang.eye.domain.repository.LocalAssetState
 import io.github.ztfang.eye.engine.qa.LocalLlmRuntimeState
+import io.github.ztfang.eye.engine.qa.LocalModelBenchmark
 import io.github.ztfang.eye.ui.components.AiSourceSelector
 import io.github.ztfang.eye.ui.theme.Dimens
 import io.github.ztfang.eye.viewmodel.SettingsViewModel
@@ -166,6 +167,8 @@ fun LocalModelsScreen(
     val knowledgeStats by settingsViewModel.knowledgeStats.collectAsStateWithLifecycle()
     val importedDocs by settingsViewModel.importedDocs.collectAsStateWithLifecycle()
     val localAiMessage by settingsViewModel.localAiMessage.collectAsStateWithLifecycle()
+    val localBenchmark by settingsViewModel.localBenchmark.collectAsStateWithLifecycle()
+    val localBenchmarkRunning by settingsViewModel.localBenchmarkRunning.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -347,6 +350,8 @@ fun LocalModelsScreen(
                             modelStates = localLlmStates,
                             runtimeState = localRuntimeState,
                             message = localAiMessage,
+                            benchmark = localBenchmark,
+                            benchmarkRunning = localBenchmarkRunning,
                             onSelectBackend = settingsViewModel::selectAiBackend,
                             onFallbackEnabledChange = settingsViewModel::setLocalCloudFallbackEnabled,
                             onFallbackThresholdChange = settingsViewModel::setLocalFallbackThreshold,
@@ -703,6 +708,8 @@ private fun LocalAnswerSection(
     modelStates: Map<String, LocalAssetState>,
     runtimeState: LocalLlmRuntimeState,
     message: String?,
+    benchmark: LocalModelBenchmark?,
+    benchmarkRunning: Boolean,
     onSelectBackend: (AiBackend) -> Unit,
     onFallbackEnabledChange: (Boolean) -> Unit,
     onFallbackThresholdChange: (Float) -> Unit,
@@ -769,7 +776,12 @@ private fun LocalAnswerSection(
                         TextButton(onClick = onUnloadModel) { Text("释放内存") }
                     }
                     if (localSupported && runtimeState !is LocalLlmRuntimeState.Loading) {
-                        TextButton(onClick = onTestModel) { Text("测试") }
+                        TextButton(
+                            onClick = onTestModel,
+                            enabled = !benchmarkRunning,
+                        ) {
+                            Text(if (benchmarkRunning) "测速中…" else "测试速度")
+                        }
                     }
                 }
                 if (!message.isNullOrBlank()) {
@@ -783,6 +795,13 @@ private fun LocalAnswerSection(
                                 MaterialTheme.colorScheme.primary
                             },
                         lineHeight = 16.sp,
+                    )
+                }
+                if (benchmark != null) {
+                    LocalBenchmarkResultCard(
+                        benchmark = benchmark,
+                        selectedModel = selectedModel,
+                        modelStates = modelStates,
                     )
                 }
             }
@@ -821,6 +840,107 @@ private fun LocalAnswerSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
         )
         Spacer(Modifier.height(4.dp))
+    }
+}
+
+/** 固定长对话测速结果：只展示指标和结论，不把测试输出正文塞进设置页。 */
+@Composable
+private fun LocalBenchmarkResultCard(
+    benchmark: LocalModelBenchmark,
+    selectedModel: LocalLlmModel,
+    modelStates: Map<String, LocalAssetState>,
+) {
+    val grade = benchmark.grade
+    val accent =
+        when (grade) {
+            LocalModelBenchmark.SpeedGrade.FAST -> Color(0xFF1B9E62)
+            LocalModelBenchmark.SpeedGrade.OK -> Color(0xFF0E93A6)
+            LocalModelBenchmark.SpeedGrade.SLOW -> Color(0xFFE8890C)
+            LocalModelBenchmark.SpeedGrade.CRITICAL -> Color(0xFFE53935)
+        }
+    val title =
+        when (grade) {
+            LocalModelBenchmark.SpeedGrade.FAST -> "远快于课堂要求"
+            LocalModelBenchmark.SpeedGrade.OK -> "达到课堂要求"
+            LocalModelBenchmark.SpeedGrade.SLOW -> "慢于课堂要求"
+            LocalModelBenchmark.SpeedGrade.CRITICAL -> "超出可接受范围"
+        }
+    val larger = LocalLlmModel.entries.firstOrNull { it.sizeBytes > selectedModel.sizeBytes }
+    val smaller = LocalLlmModel.entries.lastOrNull { it.sizeBytes < selectedModel.sizeBytes }
+    val smallerInstalled =
+        LocalLlmModel.entries
+            .filter { it.sizeBytes < selectedModel.sizeBytes && modelStates[it.id]?.installed == true }
+            .maxByOrNull { it.sizeBytes }
+    val recommendation =
+        when (grade) {
+            LocalModelBenchmark.SpeedGrade.FAST ->
+                if (larger == null) {
+                    "当前已是最大档，保持即可；不强制切换。"
+                } else {
+                    "可以试试${larger.shortName}，不强制切换。"
+                }
+
+            LocalModelBenchmark.SpeedGrade.OK -> "保持当前档位即可。"
+            LocalModelBenchmark.SpeedGrade.SLOW ->
+                if (smaller == null) {
+                    "当前已是最小档，建议改用云端答题。"
+                } else {
+                    "建议换${smaller.shortName}，不强制切换。"
+                }
+
+            LocalModelBenchmark.SpeedGrade.CRITICAL ->
+                if (smallerInstalled == null) {
+                    "当前没有可立即切换的更小模型，建议改用云端答题。"
+                } else {
+                    "已触发强制降档到${smallerInstalled.shortName}。"
+                }
+        }
+    Surface(
+        shape = RoundedCornerShape(Dimens.CornerMd),
+        color = accent.copy(alpha = 0.075f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    "本地测速",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "%.1f tok/s".format(benchmark.tokensPerSecond),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = accent,
+                )
+            }
+            Text(
+                "${benchmark.modelName} · 生成 ${benchmark.completionTokens} token · ${"%.1f".format(benchmark.predictedMs / 1000.0)} 秒",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+            )
+            Text(
+                recommendation,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 16.sp,
+            )
+            Text(
+                "固定长对话 1.1k 字 · 只计生成阶段，不含模型加载",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            )
+        }
     }
 }
 

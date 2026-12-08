@@ -31,9 +31,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -182,9 +185,22 @@ fun ApiSettingsScreen(
 
     var isTesting by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
-
     /** status 是错误提示（红）还是成功提示（绿）。旧实现靠 status 文本 contains 判断，脆弱且文案一改就失效 */
     var statusIsError by remember { mutableStateOf(false) }
+    var showDeleteKeyDialog by remember { mutableStateOf(false) }
+
+    fun deleteCurrentKey() {
+        when (selectedProvider) {
+            LLMProvider.CLAUDE -> settingsViewModel.setClaudeKey("")
+            else -> {
+                settingsViewModel.setOpenAiKey("")
+                settingsViewModel.setOpenAiKeyProvider("")
+            }
+        }
+        apiKey = ""
+        status = "已删除当前 API Key"
+        statusIsError = false
+    }
 
     Column(
         modifier =
@@ -225,6 +241,12 @@ fun ApiSettingsScreen(
                 value = apiKey,
                 onValueChange = { apiKey = it },
                 isPassword = true,
+                onDelete =
+                    if (apiKey.isNotBlank() || keyFor(selectedProvider).isNotBlank()) {
+                        { showDeleteKeyDialog = true }
+                    } else {
+                        null
+                    },
                 helperText =
                     if (keyFor(selectedProvider).isNotBlank() && apiKey.isBlank()) {
                         context.getString(R.string.api_key_already_configured)
@@ -306,7 +328,7 @@ fun ApiSettingsScreen(
             // 用户以为"代理已开启"实则 DataStore 里什么都没有，"翻译没反应"由此而来。
             Button(
                 onClick = {
-                    if (apiKey.isBlank()) {
+                    if (apiKey.isBlank() && aiBackend == AiBackend.CLOUD) {
                         status = context.getString(R.string.api_enter_key)
                         statusIsError = true
                         return@Button
@@ -321,11 +343,14 @@ fun ApiSettingsScreen(
                         statusIsError = true
                         return@Button
                     }
-                    when (selectedProvider) {
-                        LLMProvider.CLAUDE -> settingsViewModel.setClaudeKey(apiKey.trim())
-                        else -> {
-                            settingsViewModel.setOpenAiKey(apiKey.trim())
-                            settingsViewModel.setOpenAiKeyProvider(selectedProvider.name)
+                    // 纯本地/混合模式允许 Key 为空：只保存 URL 和模型，不误清掉已有的共享 Key。
+                    if (apiKey.isNotBlank()) {
+                        when (selectedProvider) {
+                            LLMProvider.CLAUDE -> settingsViewModel.setClaudeKey(apiKey.trim())
+                            else -> {
+                                settingsViewModel.setOpenAiKey(apiKey.trim())
+                                settingsViewModel.setOpenAiKeyProvider(selectedProvider.name)
+                            }
                         }
                     }
                     settingsViewModel.setLlmUrl(apiUrl.trimEnd('/'))
@@ -480,6 +505,27 @@ fun ApiSettingsScreen(
                 Text("打开云端语音识别设置", color = Color(0xFF0E93A6), fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+
+    if (showDeleteKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteKeyDialog = false },
+            title = { Text("删除 API Key？") },
+            text = { Text("只删除当前服务商的 Key（OpenAI 兼容服务共用同一个 Key），Base URL 和模型名保留。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteCurrentKey()
+                        showDeleteKeyDialog = false
+                    },
+                ) {
+                    Text("删除", color = Color(0xFFE53935))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteKeyDialog = false }) { Text("取消") }
+            },
+        )
     }
 }
 
@@ -935,6 +981,7 @@ private fun ApiInputCard(
     onValueChange: (String) -> Unit,
     isPassword: Boolean = false,
     helperText: String? = null,
+    onDelete: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(Dimens.SettingsCardCorner)
     Box(
@@ -959,12 +1006,33 @@ private fun ApiInputCard(
                 ).padding(horizontal = Dimens.SettingsRowPaddingH, vertical = Dimens.SpaceMd),
     ) {
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Dimens.SpaceSm)) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onDelete != null) {
+                    TextButton(
+                        onClick = onDelete,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = Color(0xFFE53935),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Text("删除", style = MaterialTheme.typography.labelMedium, color = Color(0xFFE53935))
+                    }
+                }
+            }
             OutlinedTextField(
                 value = value,
                 onValueChange = onValueChange,

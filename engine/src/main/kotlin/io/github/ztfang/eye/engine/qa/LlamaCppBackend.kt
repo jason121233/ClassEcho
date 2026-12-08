@@ -16,6 +16,14 @@ import net.ladenthin.llama.value.ChatMessage
 internal class LlamaCppBackend {
     private var model: LlamaModel? = null
 
+    internal data class ChatResult(
+        val text: String,
+        val completionTokens: Long,
+        val promptTokens: Long,
+        val predictedPerSecond: Double,
+        val predictedMs: Double,
+    )
+
     fun load(modelPath: String) {
         LlamaLoader.initialize()
         // 课堂里 ASR 还在持续吃 CPU；本地 LLM 最多 4 线程，给流式识别留出核心，
@@ -44,7 +52,21 @@ internal class LlamaCppBackend {
         maxTokens: Int,
         temperature: Float = 0.35f,
         repeatPenalty: Float = 1.08f,
-    ): String {
+    ): String = chatWithStats(systemPrompt, userPrompt, maxTokens, temperature, repeatPenalty).text
+
+    /**
+     * 与 [chat] 相同，但把 llama.cpp 的 usage/timings 一并带回来。
+     * 测速只认 decode 阶段（predictedPerSecond），不把 prompt 处理和模型加载混进去。
+     * [cachePrompt] 默认保持课堂答题的缓存行为；测速显式关闭，保证每次重新 prefill。
+     */
+    internal fun chatWithStats(
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        temperature: Float = 0.35f,
+        repeatPenalty: Float = 1.08f,
+        cachePrompt: Boolean = true,
+    ): ChatResult {
         val current = model ?: error("本地模型尚未加载")
         val request =
             ChatRequest
@@ -58,9 +80,19 @@ internal class LlamaCppBackend {
                         .withTopK(40)
                         .withTopP(0.9f)
                         .withRepeatPenalty(repeatPenalty)
-                        .withCachePrompt(true)
+                        .withCachePrompt(cachePrompt)
                 }
-        return current.chat(request).firstContent.orEmpty()
+        val response = current.chat(request)
+        val text = response.firstContent.orEmpty()
+        val usage = response.usage
+        val timings = response.timings
+        return ChatResult(
+            text = text,
+            completionTokens = usage?.completionTokens ?: 0L,
+            promptTokens = usage?.promptTokens ?: 0L,
+            predictedPerSecond = timings?.predictedPerSecond ?: 0.0,
+            predictedMs = timings?.predictedMs ?: 0.0,
+        )
     }
 
     fun close() {

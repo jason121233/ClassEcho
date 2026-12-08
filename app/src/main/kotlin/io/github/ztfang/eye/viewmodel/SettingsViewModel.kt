@@ -22,6 +22,7 @@ import io.github.ztfang.eye.domain.usecase.model.ModelManagementUseCase
 import io.github.ztfang.eye.engine.ModelPreparer
 import io.github.ztfang.eye.engine.qa.LocalLlmRuntime
 import io.github.ztfang.eye.engine.qa.LocalLlmRuntimeState
+import io.github.ztfang.eye.engine.qa.LocalModelBenchmark
 import io.github.ztfang.eye.engine.translation.llm.LLMClient
 import io.github.ztfang.eye.engine.translation.llm.LLMProvider
 import kotlinx.coroutines.NonCancellable
@@ -107,6 +108,10 @@ class SettingsViewModel
         val importedDocs: StateFlow<List<ImportedDocument>> = _importedDocs.asStateFlow()
         private val _localAiMessage = MutableStateFlow<String?>(null)
         val localAiMessage: StateFlow<String?> = _localAiMessage.asStateFlow()
+        private val _localBenchmark = MutableStateFlow<LocalModelBenchmark?>(null)
+        val localBenchmark: StateFlow<LocalModelBenchmark?> = _localBenchmark.asStateFlow()
+        private val _localBenchmarkRunning = MutableStateFlow(false)
+        val localBenchmarkRunning: StateFlow<Boolean> = _localBenchmarkRunning.asStateFlow()
 
         init {
             refreshKnowledgeStats()
@@ -123,6 +128,7 @@ class SettingsViewModel
 
         fun selectLocalLlmModel(id: String) {
             viewModelScope.launch {
+                _localBenchmark.value = null
                 settingsRepository.setLocalLlmModelId(id)
                 if (settingsRepository.aiBackend.first() != AiBackend.CLOUD) {
                     prepareSelectedModelIfNeeded()
@@ -157,6 +163,7 @@ class SettingsViewModel
         /** 用户在模型卡片上点「启用」/「下载」。内置模型复制 assets，3B 走网络。 */
         fun prepareLocalModel(id: String) {
             viewModelScope.launch {
+                _localBenchmark.value = null
                 val model = LocalLlmModel.fromId(id)
                 _localAiMessage.value =
                     if (model.bundled) "正在启用内置模型 ${model.shortName}…" else "正在下载 ${model.displayName}…"
@@ -187,6 +194,7 @@ class SettingsViewModel
 
         fun deleteLocalModel(id: String) {
             viewModelScope.launch {
+                _localBenchmark.value = null
                 localLlmRuntime.release()
                 localAiRepository.deleteLlmModel(id)
                 _localAiMessage.value = "已删除 ${LocalLlmModel.fromId(id).shortName}，释放手机空间"
@@ -195,13 +203,18 @@ class SettingsViewModel
 
         fun unloadLocalModel() {
             viewModelScope.launch {
+                _localBenchmark.value = null
                 localLlmRuntime.release()
                 _localAiMessage.value = "已从内存卸载本地模型"
             }
         }
 
-        /** 设置页“测试”：真正加载一次模型并生成一句话，方便装完后立刻确认能不能跑。 */
+        /**
+         * 设置页“测试速度”：固定长对话 + 固定问题，测 decode 阶段 tok/s。
+         * 结论分四档：可升档 / 保持 / 建议降档 / 强制降档。
+         */
         fun testLocalModel() {
+            if (_localBenchmarkRunning.value) return
             viewModelScope.launch {
                 if (!localLlmRuntime.isSupported) {
                     _localAiMessage.value = "当前设备不支持本地模型（需要 Android 9+ 且 arm64）"
@@ -209,32 +222,80 @@ class SettingsViewModel
                 }
                 val id = settingsRepository.localLlmModelId.first()
                 val model = LocalLlmModel.fromId(id)
-                _localAiMessage.value = "正在加载 ${model.shortName} 并测试…"
-                val path =
-                    localAiRepository.llmModelPath(id)
-                        ?: if (model.bundled) {
-                            localAiRepository.ensureBundledModel(model).getOrElse {
-                                _localAiMessage.value = "启用失败：${it.message ?: "未知错误"}"
+                _localBenchmarkRunning.value = true
+                _localBenchmark.value = null
+                _localAiMessage.value = "正在用标准长对话测速：${model.shortName}（首次会先加载模型）…"
+                try {
+                    val path =
+                        localAiRepository.llmModelPath(id)
+                            ?: if (model.bundled) {
+                                localAiRepository.ensureBundledModel(model).getOrElse {
+                                    _localAiMessage.value = "启用失败：${it.message ?: "未知错误"}"
+                                    return@launch
+                                }
+                            } else {
+                                _localAiMessage.value = "${model.displayName} 尚未下载，请先在卡片上点「下载」"
                                 return@launch
                             }
-                        } else {
-                            _localAiMessage.value = "${model.displayName} 尚未下载，请先在卡片上点「下载」"
-                            return@launch
+                    localLlmRuntime
+                        .benchmark(
+                            modelId = id,
+                            modelName = model.shortName,
+                            modelPath = path,
+                        ).onSuccess { bench ->
+                            _localBenchmark.value = bench
+                            val speed = "%.1f".format(bench.tokensPerSecond)
+                            when (bench.grade) {
+                                LocalModelBenchmark.SpeedGrade.FAST -> {
+                                    val larger =
+                                        LocalLlmModel.entries.firstOrNull { it.sizeBytes > model.sizeBytes }
+                                    _localAiMessage.value =
+                                        if (larger == null) {
+                                            "测速 $speed tok/s，远快于课堂要求；当前已是最大档，保持即可。"
+                                        } else {
+                                            "测速 $speed tok/s，远快于课堂要求；可以试试${larger.shortName}，不强制切换。"
+                                        }
+                                }
+
+                                LocalModelBenchmark.SpeedGrade.OK -> {
+                                    _localAiMessage.value = "测速 $speed tok/s，达到课堂要求，保持当前档位。"
+                                }
+
+                                LocalModelBenchmark.SpeedGrade.SLOW -> {
+                                    val smaller =
+                                        LocalLlmModel.entries.lastOrNull { it.sizeBytes < model.sizeBytes }
+                                    _localAiMessage.value =
+                                        if (smaller == null) {
+                                            "测速 $speed tok/s，低于课堂要求；当前已是最小档，建议改用云端答题。"
+                                        } else {
+                                            "测速 $speed tok/s，低于课堂要求；建议换${smaller.shortName}。"
+                                        }
+                                }
+
+                                LocalModelBenchmark.SpeedGrade.CRITICAL -> {
+                                    val smaller =
+                                        LocalLlmModel.entries
+                                            .filter { it.sizeBytes < model.sizeBytes }
+                                            .filter { localAiRepository.llmModelPath(it.id) != null }
+                                            .maxByOrNull { it.sizeBytes }
+                                    if (smaller == null) {
+                                        _localAiMessage.value =
+                                            "测速 $speed tok/s，已慢到无法支撑课堂；当前没有可立即切换的更小模型，建议改用云端答题。"
+                                    } else {
+                                        settingsRepository.setLocalLlmModelId(smaller.id)
+                                        localLlmRuntime.release()
+                                        _localBenchmark.value = null
+                                        _localAiMessage.value =
+                                            "测速 $speed tok/s，已慢到无法支撑课堂；已强制切换到${smaller.shortName}，请再测一次。"
+                                    }
+                                }
+                            }
+                        }.onFailure {
+                            _localAiMessage.value = "测速失败：${it.message ?: "未知错误"}"
                         }
-                val started = System.currentTimeMillis()
-                localLlmRuntime
-                    .generate(
-                        modelId = id,
-                        modelPath = path,
-                        systemPrompt = "你是本地模型自检助手，只输出简短结果。",
-                        userPrompt = "请只回答四个字：本地正常",
-                        maxTokens = 24,
-                    ).onSuccess {
-                        val cost = System.currentTimeMillis() - started
-                        _localAiMessage.value = "测试通过（${cost}ms）：${it.take(40)}"
-                    }.onFailure {
-                        _localAiMessage.value = "测试失败：${it.message ?: "未知错误"}"
-                    }
+                } finally {
+                    _localBenchmarkRunning.value = false
+                }
             }
         }
 
