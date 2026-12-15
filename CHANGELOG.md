@@ -2,6 +2,15 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.8.3] - 2026-12-15
+
+### Added
+- 课程详情「更多 → 导出录音」：把一节课合并好的 m4a 复制到 `Exports/课堂_课程名_日期_录音.m4a`，并交给系统分享面板，可发微信/QQ/邮件，或选「保存到文件」落到自己的目录
+- 课程详情信息行显示录音文件大小，便于判断是否有录音、占多少空间
+
+### Fixed
+- 录音原文件在被「删除录音」清空 `audioPath` 后仍可从 `files/recordings/<id>/lecture.m4a` 找回并导出
+
 ## [1.7.1] - 2026-12-06
 
 ### Added

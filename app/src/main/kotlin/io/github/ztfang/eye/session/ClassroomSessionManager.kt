@@ -1478,6 +1478,42 @@ class ClassroomSessionManager
                 }
             }
 
+        /**
+         * 导出这节课的录音为可分享的 m4a。
+         *
+         * 源文件在 files/recordings/<id>/lecture.m4a，文件名对用户没有意义，
+         * 这里复制一份到 Exports/ 并改成「课堂_课程名_日期_录音.m4a」，再交给分享面板。
+         * 复制而不是直接分享原文件：一是文件名可读，二是用户可放心删除课程而不影响已导出的音频。
+         */
+        suspend fun exportAudio(sessionId: Long): Result<String> =
+            withContext(Dispatchers.IO) {
+                try {
+                    val session = sessionRepository.getSession(sessionId)
+                        ?: return@withContext Result.failure(IllegalArgumentException("会话不存在"))
+                    // 老数据的 audioPath 可能已被「删除录音」清空，但磁盘上还有合并文件或分片时仍可救回。
+                    val source =
+                        listOfNotNull(
+                            session.audioPath?.let(::File),
+                            File(context.filesDir, "recordings/$sessionId/lecture.m4a"),
+                        ).firstOrNull { it.isFile && it.length() > 0L }
+                            ?: return@withContext Result.failure(IllegalStateException("这节课没有可导出的录音"))
+                    val dir = (context.getExternalFilesDir("Exports") ?: File(context.filesDir, "Exports"))
+                        .apply { mkdirs() }
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(session.startedAt))
+                    val safeCourse = session.courseName.replace(UNSAFE_FILENAME_CHARS, "_").trim().ifBlank { "未命名课程" }
+                    val target = File(dir, "课堂_${safeCourse.take(20)}_${stamp}_录音.m4a")
+                    source.copyTo(target, overwrite = true)
+                    if (target.length() <= 0L) {
+                        runCatching { target.delete() }
+                        return@withContext Result.failure(IllegalStateException("录音文件为空，可能没有录到声音"))
+                    }
+                    _events.tryEmit(ClassroomEvent.Message("已导出录音：${target.name}"))
+                    Result.success(target.absolutePath)
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+
         suspend fun deleteAudio(sessionId: Long): Result<Unit> =
             withContext(Dispatchers.IO) {
                 try {

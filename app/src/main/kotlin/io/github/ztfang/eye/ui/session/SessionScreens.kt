@@ -85,6 +85,8 @@ fun SessionDetailScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var moreOpen by remember { mutableStateOf(false) }
+    // 导出录音：大文件复制 + 拉起分享面板，期间锁住入口防止连点生成多份
+    var exportingAudio by remember { mutableStateOf(false) }
     // 重命名：默认课程名全是“未命名课程”，列表里根本分不清哪节是哪节
     var showRename by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
@@ -180,6 +182,25 @@ fun SessionDetailScreen(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text(if (exportingAudio) "正在导出录音…" else "导出录音") },
+                        enabled = current.audioPath != null && !exportingAudio,
+                        onClick = {
+                            moreOpen = false
+                            exportingAudio = true
+                            scope.launch {
+                                sessionManager
+                                    .exportAudio(sessionId)
+                                    .onSuccess { path -> shareAudio(context, path) }
+                                    .onFailure {
+                                        Toast
+                                            .makeText(context, "导出录音失败：${it.message ?: "未知错误"}", Toast.LENGTH_LONG)
+                                            .show()
+                                    }
+                                exportingAudio = false
+                            }
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("删除录音") },
                         enabled = current.audioPath != null,
                         onClick = {
@@ -199,7 +220,12 @@ fun SessionDetailScreen(
             }
         }
         Text(
-            text = "${formatDate(current.startedAt)} · ${formatDuration(current.durationMs)} · ${current.rowCount} 句",
+            text = buildString {
+                append("${formatDate(current.startedAt)} · ${formatDuration(current.durationMs)} · ${current.rowCount} 句")
+                if (current.audioPath != null && current.audioSizeBytes > 0L) {
+                    append(" · 录音 ${formatSize(current.audioSizeBytes)}")
+                }
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -448,6 +474,32 @@ internal fun shareMarkdown(
         context.startActivity(Intent.createChooser(intent, "分享课堂记录"))
     }.onFailure {
         Toast.makeText(context, "分享失败：${it.message ?: "无法打开分享面板"}", Toast.LENGTH_LONG).show()
+    }
+}
+
+/**
+ * 把导出的录音交给系统分享面板。
+ *
+ * 录音是 m4a（AAC），微信、QQ、邮件、文件管理器都能接收；
+ * 用户也可以选“保存到文件”把它挪到自己的目录，不再受 Android/data 沙箱限制。
+ */
+internal fun shareAudio(
+    context: Context,
+    path: String,
+) {
+    runCatching {
+        val file = java.io.File(path)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "audio/mp4"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        context.startActivity(Intent.createChooser(intent, "导出课堂录音"))
+    }.onFailure {
+        Toast.makeText(context, "无法打开分享面板：${it.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
     }
 }
 
